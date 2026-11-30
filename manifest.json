@@ -1,29 +1,46 @@
 {
-  "name": "FIDAK 2026 Team Leader Desk",
-  "short_name": "FIDAK Leader",
-  "description": "Participant & Roster Management Desk for FIDAK 2026",
-  "start_url": "./index.html",
-  "scope": "./",
+  "id": "/",
+  "name": "Art Alive - Team Leader Portal",
+  "short_name": "Art Alive",
+  "description": "Participant & Roster Management Desk for Art Alive 2026",
+  "start_url": "/",
+  "scope": "/",
   "display": "standalone",
+  "display_override": [
+    "standalone",
+    "window-controls-overlay"
+  ],
   "orientation": "portrait",
-  "theme_color": "#1e293b",
-  "background_color": "#0f172a",
+  "theme_color": "#ffffff",
+  "background_color": "#f8fafc",
   "categories": [
     "productivity",
     "utilities"
   ],
   "icons": [
     {
-      "src": "square.png",
+      "src": "/icon-192.png",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "square.png",
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/icon-512.png",
       "sizes": "512x512",
       "type": "image/png",
-      "purpose": "any maskable"
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     }
   ]
 }

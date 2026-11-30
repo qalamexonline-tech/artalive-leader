@@ -14,6 +14,12 @@
         })();
     </script>
     <title>Art Alive - Team Leader Portal</title>
+    <link rel="manifest" href="manifest.json">
+    <meta name="theme-color" content="#ffffff">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="default">
+    <meta name="apple-mobile-web-app-title" content="Art Alive">
     <link rel="shortcut icon" href="favicon.ico?v=20261129_cream_1">
     <link rel="icon" type="image/x-icon" href="favicon.ico?v=20261129_cream_1">
     <link rel="icon" type="image/png" sizes="32x32" href="square.png?v=20261129_cream_1">
@@ -9553,6 +9559,18 @@
                 }
             }, { passive: true });
         })();
+    </script>
+    <!-- Art Alive Service Worker for PWA Standalone Support -->
+    <script>
+        if ('serviceWorker' in navigator) {
+            window.addEventListener('load', function() {
+                navigator.serviceWorker.register('sw.js').then(function(reg) {
+                    console.log('Art Alive SW registered:', reg.scope);
+                }).catch(function(err) {
+                    console.warn('Art Alive SW registration failed:', err);
+                });
+            });
+        }
     </script>
 </body>
 </html>
