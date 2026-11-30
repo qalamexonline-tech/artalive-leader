@@ -79,6 +79,85 @@ let gCommsPriority = 'normal';
 
 let currentSelectedProgId = null;
 
+// ==============================================================================
+// INSTANT LOCAL CACHE HYDRATION (0ms Load Time on Page Refresh)
+// ==============================================================================
+function hydrateFromLocalCache() {
+    try {
+        const db = (typeof FestDB !== 'undefined' && typeof FestDB.getLocalSnapshot === 'function')
+            ? FestDB.getLocalSnapshot()
+            : null;
+        if (!db) return false;
+
+        if (Array.isArray(db.competition_rules) && db.competition_rules.length > 0) gRules = db.competition_rules;
+        if (Array.isArray(db.teams) && db.teams.length > 0) gTeams = db.teams;
+        if (Array.isArray(db.members) && db.members.length > 0) {
+            gMembers = (typeof window.sortMembersByChest === 'function') ? window.sortMembersByChest(db.members) : db.members;
+        }
+        if (Array.isArray(db.stages) && db.stages.length > 0) gStages = db.stages;
+        if (Array.isArray(db.programs) && db.programs.length > 0) {
+            gPrograms = (typeof window.sortPrograms === 'function') ? window.sortPrograms(db.programs) : db.programs;
+        }
+        if (Array.isArray(db.program_registrations)) gRegistrations = db.program_registrations;
+        if (Array.isArray(db.scores)) gScores = db.scores;
+        if (Array.isArray(db.team_discipline_scores)) gDisciplineScores = db.team_discipline_scores;
+        if (Array.isArray(db.judges)) gJudges = db.judges;
+        if (Array.isArray(db.judge_submissions)) gJudgeSubmissions = db.judge_submissions;
+        if (db.fest_config && typeof db.fest_config === 'object') gFestConfig = db.fest_config;
+        if (Array.isArray(db.communications)) gCommunications = db.communications;
+        if (Array.isArray(db.schedule_breaks)) gBreaks = db.schedule_breaks;
+
+        window.gRules = gRules;
+        window.gTeams = gTeams;
+        window.gMembers = gMembers;
+        window.gStages = gStages;
+        window.gPrograms = gPrograms;
+        window.gRegistrations = gRegistrations;
+        window.gScores = gScores;
+        window.gDisciplineScores = gDisciplineScores;
+        window.gJudges = gJudges;
+        window.gBreaks = gBreaks;
+        window.gJudgeSubmissions = gJudgeSubmissions;
+        window.gFestConfig = gFestConfig;
+        window.gCommunications = gCommunications;
+
+        if (gFestConfig && typeof syncAllSettingsFromConfig === 'function' && typeof document !== 'undefined' && typeof document.querySelector === 'function') {
+            syncAllSettingsFromConfig(gFestConfig);
+        }
+        if (typeof updateTeamDropdowns === 'function') {
+            updateTeamDropdowns();
+        }
+
+        // Fast immediate update of sidebar badge numbers
+        const badgeProgs = document.getElementById('sideBadge_programs');
+        if (badgeProgs && gPrograms.length) badgeProgs.innerText = gPrograms.length;
+
+        const badgeSchedule = document.getElementById('sideBadge_schedule');
+        if (badgeSchedule && gPrograms.length) {
+            const scheduledCount = gPrograms.filter(p => p.schedule_date && p.schedule_time).length;
+            badgeSchedule.innerText = `${scheduledCount}/${gPrograms.length}`;
+        }
+
+        const badgeRoster = document.getElementById('sideBadge_roster');
+        if (badgeRoster && gMembers.length) badgeRoster.innerText = gMembers.length;
+
+        const badgeTeams = document.getElementById('sideBadge_teams');
+        if (badgeTeams && gTeams.length) badgeTeams.innerText = gTeams.length;
+
+        const badgeJudges = document.getElementById('sideBadge_judges');
+        if (badgeJudges && gJudges.length) badgeJudges.innerText = gJudges.length;
+
+        return true;
+    } catch (e) {
+        console.warn('Hydration from local cache notice:', e);
+        return false;
+    }
+}
+window.hydrateFromLocalCache = hydrateFromLocalCache;
+
+// Run immediate hydration on script execution
+hydrateFromLocalCache();
+
 // Standalone Admin Auth Controller & In-Page Modal
 function getAdminSession() {
     try {
@@ -239,9 +318,14 @@ window.toggleTheme = function() {
 
 function updateThemeIcon(theme) {
     const btn = document.getElementById('themeToggleBtn');
-    if (!btn) return;
-    btn.innerHTML = theme === 'dark' ? '<i class="fas fa-sun text-amber"></i>' : '<i class="fas fa-moon"></i>';
-    btn.setAttribute('title', theme === 'dark' ? 'Switch to Studio Light' : 'Switch to Midnight Dark');
+    if (btn) {
+        btn.innerHTML = theme === 'dark' ? '<i class="fas fa-sun text-amber"></i>' : '<i class="fas fa-moon"></i>';
+        btn.setAttribute('title', theme === 'dark' ? 'Switch to Studio Light' : 'Switch to Midnight Dark');
+    }
+    const brandLogo = document.getElementById('adminBrandLogo');
+    if (brandLogo) {
+        brandLogo.src = theme === 'dark' ? 'art-alive-logo-white.png?v=20261128_brand_1' : 'art_alive_brand.png?v=20261128_brand_1';
+    }
 }
 
 // Immediate Theme Evaluation
@@ -282,7 +366,7 @@ window.copyToClipboard = async function(text, btnElement) {
 let adminConsoleInitialized = false;
 async function initAdminConsole() {
     if (adminConsoleInitialized) {
-        await refreshAllData();
+        await refreshAllData(false);
         return;
     }
     adminConsoleInitialized = true;
@@ -290,21 +374,16 @@ async function initAdminConsole() {
     initCmdPalette();
     if (typeof initVirtualKeyboardEngine === 'function') initVirtualKeyboardEngine();
 
-    // Restore active tab before data sync (URL hash > sessionStorage > localStorage > default)
+    // 1. Instant local cache hydration (0ms First Contentful Paint)
+    hydrateFromLocalCache();
+
+    // 2. Restore active tab and render immediately with local data (0ms latency!)
     try {
         const initialTab = (typeof getInitialAdminTab === 'function') ? getInitialAdminTab() : 'deploy';
         switchTab(initialTab, null, false);
     } catch (_) {}
 
-    await ensureDefaultTeams();
-    try {
-        if (typeof FestDB !== 'undefined' && FestDB.getScoringMode) {
-            await FestDB.getScoringMode();
-        }
-    } catch (_) {}
-    await refreshAllData();
-
-    // Initialize debounced refresh engine for high-frequency background realtime events
+    // 3. Initialize debounced refresh engine for high-frequency background realtime events
     const debouncedRefreshAllData = (typeof FestDB !== 'undefined' && typeof FestDB.createDebouncedAsync === 'function')
         ? FestDB.createDebouncedAsync((showLoading) => refreshAllData(showLoading), 300, 1000)
         : ((typeof createDebouncedAsync === 'function')
@@ -312,7 +391,7 @@ async function initAdminConsole() {
             : (showLoading) => refreshAllData(showLoading));
     window.debouncedRefreshAllData = debouncedRefreshAllData;
 
-    // Subscribe to real-time table events (coalesced by debounce engine)
+    // 4. Subscribe to real-time table events immediately
     FestDB.subscribeToChanges('programs', () => debouncedRefreshAllData(false));
     FestDB.subscribeToChanges('program_registrations', () => debouncedRefreshAllData(false));
     FestDB.subscribeToChanges('scores', () => debouncedRefreshAllData(false));
@@ -326,6 +405,14 @@ async function initAdminConsole() {
         }
         window.refreshCommsData?.();
     });
+
+    // 5. Non-blocking background verification of default teams
+    if (typeof ensureDefaultTeams === 'function') {
+        ensureDefaultTeams().catch(err => console.warn('Background ensureDefaultTeams notice:', err));
+    }
+
+    // 6. Background cloud data refresh (fetches fresh Supabase updates & syncs UI silently)
+    refreshAllData(false).catch(err => console.warn('Background refreshAllData notice:', err));
 
     // Tab visibility and reconnection sync
     let lastAdminVisibilitySync = Date.now();
@@ -552,117 +639,22 @@ async function initAdminConsole() {
 }
 
 // ==============================================================================
-// ART ALIVE ADMIN AMBIENT SCREENSAVER (5-MIN IDLE DETECTION ENGINE)
-// Activates after 5 minutes (300,000 ms) of no user tap/interaction.
-// Features low-animation ambient visuals with official logo, live clock & status.
-// Dismisses immediately upon any tap, click, keydown, touch, or mouse movement.
+// ART ALIVE ADMIN AMBIENT SCREENSAVER (PERMANENTLY DISABLED PER USER REQUEST)
 // ==============================================================================
-let adminScreensaverIdleTimer = null;
-let adminScreensaverClockInterval = null;
-const ADMIN_SCREENSAVER_IDLE_TIMEOUT_MS = 300000; // 5 minutes (5 * 60 * 1000)
-let adminScreensaverInitialMouse = null;
-
-function showAdminScreensaver() {
-    const overlay = document.getElementById('adminScreensaverOverlay');
-    if (!overlay) return;
-
-    // Guard: Do not display over the admin login overlay if unauthenticated
-    const loginOverlay = document.getElementById('adminLoginOverlay');
-    if (loginOverlay && !loginOverlay.classList.contains('hidden')) {
-        resetAdminScreensaverTimer();
-        return;
-    }
-
-    updateAdminScreensaverClock();
-    if (!adminScreensaverClockInterval) {
-        adminScreensaverClockInterval = setInterval(updateAdminScreensaverClock, 1000);
-    }
-
-    overlay.classList.remove('hidden');
-    adminScreensaverInitialMouse = null;
-}
+function showAdminScreensaver() {}
 window.showAdminScreensaver = showAdminScreensaver;
 
 function hideAdminScreensaver() {
     const overlay = document.getElementById('adminScreensaverOverlay');
-    if (!overlay) return;
-
-    overlay.classList.add('hidden');
-    if (adminScreensaverClockInterval) {
-        clearInterval(adminScreensaverClockInterval);
-        adminScreensaverClockInterval = null;
-    }
-    adminScreensaverInitialMouse = null;
-    resetAdminScreensaverTimer();
+    if (overlay) overlay.classList.add('hidden');
 }
 window.dismissAdminScreensaver = hideAdminScreensaver;
 window.hideAdminScreensaver = hideAdminScreensaver;
 
-function updateAdminScreensaverClock() {
-    const clockEl = document.getElementById('adminScreensaverClock');
-    const dateEl = document.getElementById('adminScreensaverDate');
-    if (!clockEl && !dateEl) return;
-
-    const now = new Date();
-    if (clockEl) {
-        clockEl.textContent = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true });
-    }
-    if (dateEl) {
-        const options = { weekday: 'long', year: 'numeric', month: 'short', day: 'numeric' };
-        dateEl.textContent = now.toLocaleDateString([], options);
-    }
-}
-
-function resetAdminScreensaverTimer() {
-    if (adminScreensaverIdleTimer) {
-        clearTimeout(adminScreensaverIdleTimer);
-        adminScreensaverIdleTimer = null;
-    }
-
-    // Only start timer if login overlay is hidden (user is authenticated)
-    const loginOverlay = document.getElementById('adminLoginOverlay');
-    if (loginOverlay && !loginOverlay.classList.contains('hidden')) {
-        return;
-    }
-
-    adminScreensaverIdleTimer = setTimeout(() => {
-        showAdminScreensaver();
-    }, ADMIN_SCREENSAVER_IDLE_TIMEOUT_MS);
-}
+function resetAdminScreensaverTimer() {}
 window.resetAdminScreensaverTimer = resetAdminScreensaverTimer;
 
-function initAdminScreensaver() {
-    const activityEvents = ['pointerdown', 'touchstart', 'mousedown', 'keydown', 'scroll'];
-    activityEvents.forEach(evt => {
-        window.addEventListener(evt, () => {
-            const overlay = document.getElementById('adminScreensaverOverlay');
-            if (overlay && !overlay.classList.contains('hidden')) {
-                hideAdminScreensaver();
-            }
-            resetAdminScreensaverTimer();
-        }, { passive: true });
-    });
-
-    // Handle mouse move with slight threshold to avoid optical sensor jitter dismissals
-    window.addEventListener('mousemove', (e) => {
-        const overlay = document.getElementById('adminScreensaverOverlay');
-        if (overlay && !overlay.classList.contains('hidden')) {
-            if (!adminScreensaverInitialMouse) {
-                adminScreensaverInitialMouse = { x: e.clientX, y: e.clientY };
-            } else {
-                const dx = Math.abs(e.clientX - adminScreensaverInitialMouse.x);
-                const dy = Math.abs(e.clientY - adminScreensaverInitialMouse.y);
-                if (dx > 12 || dy > 12) {
-                    hideAdminScreensaver();
-                }
-            }
-        }
-        resetAdminScreensaverTimer();
-    }, { passive: true });
-
-    // Start 5-minute idle watcher
-    resetAdminScreensaverTimer();
-}
+function initAdminScreensaver() {}
 window.initAdminScreensaver = initAdminScreensaver;
 
 window.addEventListener('DOMContentLoaded', async () => {
@@ -1146,7 +1138,7 @@ function syncAllSettingsFromConfig(cfg) {
     }
 
     // 4. Team Championship Points Scope
-    const pointsScope = config.team_points_scope || 'all_graded';
+    const pointsScope = config?.team_points_scope || 'top3_only';
     if (typeof RulesEngine !== 'undefined' && RulesEngine.setActivePointsScope) {
         RulesEngine.setActivePointsScope(pointsScope);
     }
@@ -1155,7 +1147,7 @@ function syncAllSettingsFromConfig(cfg) {
     }
 
     // 5. Scoring Mode
-    const scoringMode = config.scoring_mode || 'scale_100';
+    const scoringMode = config?.scoring_mode || 'arts_alive_composite';
     if (typeof RulesEngine !== 'undefined' && RulesEngine.setActiveScoringMode) {
         RulesEngine.setActiveScoringMode(scoringMode);
     }
@@ -1220,7 +1212,9 @@ function renderTab(tabKey, force = false) {
             window.refreshCommsData?.();
             break;
         case 'schedule':
-            if (typeof window.renderSchedulePlannerView === 'function') {
+            if (typeof window.switchSchedSubTab === 'function') {
+                window.switchSchedSubTab(window.gActiveSchedSubTab || 'manual');
+            } else if (typeof window.renderSchedulePlannerView === 'function') {
                 window.renderSchedulePlannerView();
             }
             break;
@@ -1262,7 +1256,12 @@ function switchTab(tabKey, btnElement = null, updateHistory = true) {
     document.body.classList.toggle('comms-active', tabKey === 'comms');
 
     document.querySelectorAll('.sidebar-item, .tab-btn').forEach(b => b.classList.remove('active'));
-    const targetBtn = btnElement || (window.event && window.event.currentTarget) || document.querySelector(`[onclick*="'${tabKey}'"]`);
+    const targetBtn = (btnElement && btnElement.classList && btnElement.classList.contains('sidebar-item'))
+        ? btnElement
+        : (document.querySelector(`.sidebar-item[onclick*="'${tabKey}'"]`) || 
+           document.getElementById(`${tabKey}TabBtn`) || 
+           document.querySelector(`.tab-btn[onclick*="'${tabKey}'"]`) ||
+           btnElement);
     if (targetBtn && targetBtn.classList) {
         targetBtn.classList.add('active');
     }
@@ -1312,7 +1311,7 @@ window.addEventListener('hashchange', () => {
 (function syncInitialTabImmediate() {
     try {
         const initialTab = getInitialAdminTab();
-        if (initialTab && initialTab !== 'deploy') {
+        if (initialTab) {
             VALID_ADMIN_TABS.forEach(t => {
                 const content = document.getElementById(`tabContent_${t}`);
                 if (content) {
@@ -1321,7 +1320,7 @@ window.addEventListener('hashchange', () => {
                 }
             });
             document.querySelectorAll('.sidebar-item, .tab-btn').forEach(b => b.classList.remove('active'));
-            const activeBtn = document.querySelector(`[onclick*="'${initialTab}'"]`);
+            const activeBtn = document.querySelector(`.sidebar-item[onclick*="'${initialTab}'"]`) || document.getElementById(`${initialTab}TabBtn`);
             if (activeBtn) activeBtn.classList.add('active');
             
             const sectionTitles = {
@@ -1463,10 +1462,12 @@ async function refreshAllData(showLoading = true) {
         const badgeLiveText = document.getElementById('sideBadge_liveText');
         if (badgeLiveSidebar) {
             if (activeProgsCount > 0) {
-                badgeLiveSidebar.style.display = 'inline-flex';
+                badgeLiveSidebar.classList.remove('is-hidden');
+                badgeLiveSidebar.style.setProperty('display', 'inline-flex', 'important');
                 if (badgeLiveText) badgeLiveText.innerText = `${activeProgsCount} Live`;
             } else {
-                badgeLiveSidebar.style.display = 'none';
+                badgeLiveSidebar.classList.add('is-hidden');
+                badgeLiveSidebar.style.setProperty('display', 'none', 'important');
             }
         }
 
@@ -2287,11 +2288,12 @@ function downloadSampleRosterCSV() {
         window.gRules.forEach(r => {
             const s = (r.section || '').trim();
             if (s && !s.toLowerCase().startsWith('general') && !s.toLowerCase().startsWith('public')) {
-                if (!activeSecs.includes(s)) activeSecs.push(s);
+                const norm = (typeof RulesEngine !== 'undefined' && RulesEngine.normalizeSection) ? RulesEngine.normalizeSection(s) : s;
+                if (!activeSecs.includes(norm)) activeSecs.push(norm);
             }
         });
     }
-    if (activeSecs.length === 0) activeSecs = ['Sub Junior', 'Junior', 'Senior'];
+    if (activeSecs.length === 0) activeSecs = ['Junior', 'Senior'];
 
     const teams = (window.gTeams && window.gTeams.length > 0) ? window.gTeams : [{ name: 'Team Alpha' }, { name: 'Team Beta' }];
     
@@ -3061,10 +3063,7 @@ window.matchesProgTypeFilter = function(p, typeKey) {
 
     // 3. Non-Quota / Free
     if (key === 'non-quota' || key === 'nonquota' || key === 'free') {
-        const isNonQuota = p.quota_type === 'non_quota' || p.is_free_item === true ||
-                           typ.includes('general') || typ.includes('special') || typ.includes('quota') ||
-                           (p.section || '').toLowerCase() === 'general' || (p.section || '').toLowerCase() === 'open';
-        return isNonQuota || (typeof RulesEngine !== 'undefined' && ((RulesEngine.isGeneral && RulesEngine.isGeneral(p)) || (RulesEngine.isSpecial && RulesEngine.isSpecial(p)) || (RulesEngine.isExempt && RulesEngine.isExempt(p.type, p.description, p.section))));
+        return p.quota_type === 'non_quota' || p.is_free_item === true || typ === 'special';
     }
 
     // 4. Stage
@@ -3085,7 +3084,7 @@ window.matchesProgSectionFilter = function(p, secKey) {
     const key = secKey.trim().toLowerCase();
     const sec = (p.section || '').trim().toLowerCase();
 
-    // 1. Direct exact match (handles Sub Junior, Junior, Senior, Prime Zone, Core Zone)
+    // 1. Direct exact match (handles Sub Junior, Junior, Senior, General)
     if (sec === key) return true;
 
     // 2. Sub Junior (must be evaluated BEFORE Junior to prevent collision)
@@ -3093,29 +3092,19 @@ window.matchesProgSectionFilter = function(p, secKey) {
         return sec.includes('sub') || sec === 'sj' || sec === 'sub-jr' || sec === 'subjr';
     }
 
-    // 3. Junior (EXPLICITLY EXCLUDE Sub Junior)
-    if (key.includes('junior') || key === 'jr' || key === 'j') {
-        return (sec.includes('junior') || sec === 'jr' || sec === 'j') && !sec.includes('sub');
+    // 3. Junior (EXPLICITLY EXCLUDE Sub Junior; also match legacy Core Zone)
+    if (key.includes('junior') || key === 'jr' || key === 'j' || key.includes('core')) {
+        return (sec.includes('junior') || sec === 'jr' || sec === 'j' || sec.includes('core')) && !sec.includes('sub');
     }
 
-    // 4. Senior
-    if (key.includes('senior') || key === 'sr' || key === 's') {
-        return sec.includes('senior') || sec === 'sr' || sec === 's';
+    // 4. Senior (also match legacy Prime Zone)
+    if (key.includes('senior') || key === 'sr' || key === 's' || key.includes('prime')) {
+        return sec.includes('senior') || sec === 'sr' || sec === 's' || sec.includes('prime');
     }
 
-    // 5. Core Zone
-    if (key.includes('core') || key === 'c') {
-        return sec.includes('core') || sec === 'c';
-    }
-
-    // 6. Prime Zone
-    if (key.includes('prime') || key === 'p') {
-        return sec.includes('prime') || sec === 'p';
-    }
-
-    // 7. Public Zone / General
-    if (key.includes('public') || key === 'general' || key === 'open' || key === 'non-quota' || key === 'gen') {
-        return sec.includes('public') || sec === 'general' || sec === 'open' || p.is_free_item === true;
+    // 5. General (Open to all sections; also matches legacy 'public' and 'G' codes)
+    if (key.includes('general') || key === 'gen' || key.includes('public') || key === 'open') {
+        return sec.includes('general') || sec.includes('public') || sec === 'open' || (p.code && p.code.startsWith('G') && sec !== 'senior' && sec !== 'junior');
     }
 
     return sec === key || sec.includes(key) || key.includes(sec);
@@ -3148,12 +3137,11 @@ window.handleProgTypeChange = function(typeSelectId, sectionSelectId) {
     if (!typeEl || !secEl) return;
     const val = typeEl.value;
     if (val === 'Public' || val === 'General' || val === 'Group') {
-        secEl.value = 'Public Zone';
-    } else {
-        if (secEl.value === 'Public Zone' || secEl.value === 'General') {
-            secEl.value = 'Prime Zone';
+        if (!secEl.value || secEl.value === 'Prime Zone') {
+            secEl.value = 'Public Zone';
         }
     }
+    // Note: Do NOT force overwrite section to 'Prime Zone' for Stage/Non-Stage events
 };
 
 window.setDeskSectionFilter = function(btn, section) {
@@ -3299,6 +3287,19 @@ function renderCompetitionDesk() {
     if (pillReady) pillReady.textContent = counts.draft;
     if (pillFinished) pillFinished.textContent = counts.finished;
     if (pillPublished) pillPublished.textContent = counts.published;
+
+    const badgeLiveSidebar = document.getElementById('sideBadge_liveProgs');
+    const badgeLiveText = document.getElementById('sideBadge_liveText');
+    if (badgeLiveSidebar) {
+        if (counts.deployed > 0) {
+            badgeLiveSidebar.classList.remove('is-hidden');
+            badgeLiveSidebar.style.setProperty('display', 'inline-flex', 'important');
+            if (badgeLiveText) badgeLiveText.innerText = `${counts.deployed} Live`;
+        } else {
+            badgeLiveSidebar.classList.add('is-hidden');
+            badgeLiveSidebar.style.setProperty('display', 'none', 'important');
+        }
+    }
 
     // Determine which statuses are active
     const activeStatuses = new Set();
@@ -3626,27 +3627,31 @@ function renderInlineLotTable(prog) {
 
     const isGroupProg = (typeof RulesEngine !== 'undefined' && RulesEngine.isGroup) ? RulesEngine.isGroup(prog) : false;
     if (isGroupProg) {
-        const teamMap = new Map();
+        const squadMap = new Map();
         regs.forEach(r => {
             const mem = (gMembers || []).find(m => String(m.id) === String(r.member_id)) || {};
             const teamId = mem.team_id ? String(mem.team_id) : `solo_${r.id}`;
-            if (!teamMap.has(teamId)) teamMap.set(teamId, []);
-            teamMap.get(teamId).push(r);
+            const squadCode = String(r.squad_code || '1');
+            const key = `${teamId}__${squadCode}`;
+            if (!squadMap.has(key)) squadMap.set(key, []);
+            squadMap.get(key).push(r);
         });
 
         const groupRegs = [];
-        teamMap.forEach((teamRegs, teamId) => {
-            const firstReg = teamRegs[0];
-            const siblingMems = teamRegs.map(r => (gMembers || []).find(m => String(m.id) === String(r.member_id)) || {});
+        squadMap.forEach((squadRegs, key) => {
+            const firstReg = squadRegs[0];
+            const siblingMems = squadRegs.map(r => (gMembers || []).find(m => String(m.id) === String(r.member_id)) || {});
             const firstMem = siblingMems[0] || {};
             const firstTeam = (gTeams || []).find(t => String(t.id) === String(firstMem.team_id)) || {};
+            const squadCode = String(firstReg.squad_code || '1');
+            const maxSquads = prog.max_squads || 1;
 
             firstReg._isGroupLot = true;
-            firstReg._siblingRegs = teamRegs;
+            firstReg._siblingRegs = squadRegs;
             firstReg._siblingMems = siblingMems;
             firstReg._combinedChestNos = siblingMems.map(m => m.chest_number).filter(Boolean).join(', ');
             firstReg._combinedNames = siblingMems.map(m => m.name).filter(Boolean).join(', ');
-            firstReg._teamName = firstTeam.name || 'Group Team';
+            firstReg._teamName = (firstTeam.name || 'Group Team') + (maxSquads > 1 || squadCode !== '1' ? ` (Squad ${squadCode})` : '');
             groupRegs.push(firstReg);
         });
         regs = groupRegs;
@@ -4161,6 +4166,43 @@ function renderProgramsLists() {
     renderFinishedPrograms(finishedProgs);
 }
 
+window.renderProgramBadges = function(p) {
+    if (!p) return '';
+    const isGroup = (typeof RulesEngine !== 'undefined' && typeof RulesEngine.isGroup === 'function')
+        ? RulesEngine.isGroup(p)
+        : (p.format === 'group' || p.is_group === true);
+    const formatLabel = isGroup ? 'Group' : 'Solo';
+    const sectionName = p.section || 'General';
+
+    // 1. Primary Classification Tag (quiet, premium aesthetic)
+    const secLower = sectionName.toLowerCase();
+    let tagClass = 'prog-tag--general';
+    if (isGroup) {
+        tagClass = 'prog-tag--group';
+    } else if (secLower.includes('junior')) {
+        tagClass = 'prog-tag--junior';
+    } else if (secLower.includes('senior')) {
+        tagClass = 'prog-tag--senior';
+    }
+    const formatIcon = isGroup ? '<i class="fas fa-users mr-1"></i>' : '';
+    const compBadge = `<span class="prog-tag ${tagClass}">${formatIcon}${escapeHtml(sectionName)} · ${formatLabel}</span>`;
+
+    // 2. Modality Tag
+    const typLower = (p.type || '').trim().toLowerCase();
+    const isStage = (!isGroup && typLower.includes('stage') && !typLower.includes('non') && !typLower.includes('off')) || (typLower === 'stage');
+    const modeBadge = isStage
+        ? `<span class="prog-tag prog-tag--stage"><i class="fas fa-microphone-alt mr-1"></i>Stage</span>`
+        : `<span class="prog-tag prog-tag--offstage"><i class="fas fa-pen-nib mr-1"></i>Off-Stage</span>`;
+
+    // 3. Optional Special Indicator: ONLY for non-group items that are explicitly free/non-quota
+    let extraBadge = '';
+    if (!isGroup && (p.quota_type === 'non_quota' || p.is_free_item === true || typLower === 'special')) {
+        extraBadge = `<span class="prog-tag prog-tag--free" title="Outside student individual quota limits"><i class="fas fa-feather-alt mr-1"></i>Non-Quota</span>`;
+    }
+
+    return [compBadge, modeBadge, extraBadge].filter(Boolean).join(' ');
+};
+
 function renderDraftPrograms(programsList) {
     const draftDiv = document.getElementById('draftProgramsList');
     if (!draftDiv) return;
@@ -4292,21 +4334,16 @@ function renderDraftPrograms(programsList) {
         // Section badge styling
         const secClass = window.getSectionBadgeClass(p.section);
 
-        // Lifecycle Status Pill
+        // Lifecycle Status Pill: Only show if live or completed. Never flood 101 draft cards with redundant Draft tags.
         let statusBadge = '';
         if (p.status === 'deployed') {
-            statusBadge = '<span class="live-pill" title="Live on Stage"><span class="sidebar-live-dot"></span> Live</span>';
+            statusBadge = '<span class="live-pill" title="Live on Stage"><span class="sidebar-live-dot"></span> LIVE</span>';
         } else if (p.status === 'completed') {
-            statusBadge = '<span class="badge badge-neutral text-teal" title="Competition Finalized"><i class="fas fa-check-circle"></i> Finalized</span>';
-        } else {
-            statusBadge = '<span class="badge badge-neutral text-dim" title="Draft / Not yet deployed"><i class="fas fa-file-alt"></i> Draft</span>';
+            statusBadge = '<span class="badge badge-neutral text-teal font-600 fs-11" title="Competition Finalized"><i class="fas fa-check-circle"></i> Finalized</span>';
         }
 
         // Candidate count (O(1) from pre-calculated map)
         const enrolledCount = regCountMap.get(p.id) || 0;
-        const candBadge = enrolledCount > 0 
-            ? `<span class="badge badge-neutral" title="${enrolledCount} enrolled candidate(s)"><i class="fas fa-user-check text-blue"></i> ${enrolledCount} enrolled</span>`
-            : `<span class="badge badge-neutral text-muted" title="0 enrolled candidates"><i class="fas fa-user text-dim"></i> 0 enrolled</span>`;
 
         // Parse topics, criteria, rules (supports both comma and semicolon separation)
         const topicsList = (p.topics || '').split(/[,;\u060C\u061B\n]+/).map(s => s.trim()).filter(Boolean);
@@ -4316,16 +4353,9 @@ function renderDraftPrograms(programsList) {
         const pJudgesList = getProgramJudgesInfo(p);
         const hasDetails = hasMethod || topicsList.length > 0 || criteriaList.length > 0 || hasRules || pJudgesList.length > 0;
 
-        let detailBadges = '';
-        if (topicsList.length > 0) {
-            detailBadges += `<span class="prog-pill-indicator prog-pill--topic" title="${topicsList.length} prescribed topics"><i class="fas fa-lightbulb"></i> ${topicsList.length} topics</span>`;
-        }
-        if (criteriaList.length > 0) {
-            detailBadges += `<span class="prog-pill-indicator prog-pill--criteria" title="${criteriaList.length} judging criteria"><i class="fas fa-balance-scale"></i> ${criteriaList.length} criteria</span>`;
-        }
-        if (pJudgesList.length > 0) {
-            detailBadges += `<span class="prog-pill-indicator prog-pill--judge" onclick="openProgramJudgesModal('${p.id}'); event.stopPropagation();" title="${pJudgesList.map(j => `${j.name} (${j.key})`).join(', ')}" style="cursor:pointer;"><i class="fas fa-user-tie text-blue"></i> ${pJudgesList.length} Judges</span>`;
-        }
+        const judgesMeta = pJudgesList.length > 0 
+            ? `<span class="prog-meta-dot">·</span><span class="prog-meta-clickable" onclick="openProgramJudgesModal('${p.id}'); event.stopPropagation();" title="${pJudgesList.map(j => `${j.name} (${j.key})`).join(', ')}"><i class="fas fa-gavel"></i> ${pJudgesList.length} Judge${pJudgesList.length > 1 ? 's' : ''}</span>` 
+            : '';
 
         let drawerHtml = '';
         if (hasDetails) {
@@ -4406,7 +4436,8 @@ function renderDraftPrograms(programsList) {
         itemsHtml += `
             <div class="prog-item ${gAllProgsExpanded && hasDetails ? 'prog-item--expanded' : ''}" id="prog-item-${p.id}">
                 <div class="prog-item__bar" onclick="${hasDetails ? `toggleProgDetails('${p.id}', event)` : ''}" style="${hasDetails ? 'cursor: pointer;' : ''}">
-                    <div class="prog-item__info">
+                    <!-- Left: Identity Group -->
+                    <div class="prog-item__identity">
                         ${hasDetails ? `
                             <button type="button" class="prog-chevron-btn" onclick="toggleProgDetails('${p.id}', event)" title="Toggle details">
                                 <i class="fas ${gAllProgsExpanded ? 'fa-chevron-down' : 'fa-chevron-right'} prog-chevron-icon" id="prog-chevron-${p.id}"></i>
@@ -4415,12 +4446,23 @@ function renderDraftPrograms(programsList) {
                             <span class="prog-chevron-placeholder"></span>
                         `}
                         ${codeBadge}
-                        <span class="prog-name"><bdi dir="auto">${p.name}</bdi></span>
-                        ${statusBadge}
-                        <span class="lifecycle-subtext">${p.section} · ${p.type} · ${timeText} · Cap: ${maxEntries}/tm · ${enrolledCount} enrolled${p.is_free_item ? ' · Free' : ''}</span>
-                        ${detailBadges}
+                        <span class="prog-name" title="${escapeHtml(p.name)}"><bdi dir="auto">${p.name}</bdi></span>
+                        <div class="prog-item__badges">
+                            ${statusBadge}
+                            ${window.renderProgramBadges(p)}
+                        </div>
                     </div>
 
+                    <!-- Middle: Telemetry & Specs -->
+                    <div class="prog-item__specs">
+                        <span class="prog-spec-item" title="Duration"><i class="far fa-clock"></i> ${timeText}</span>
+                        <span class="prog-meta-dot">·</span>
+                        <span class="prog-spec-item" title="Team entry cap"><i class="fas fa-user-friends"></i> Cap: ${maxEntries}/tm</span>
+                        <span class="prog-meta-dot">·</span>
+                        <span class="prog-spec-item" title="Enrolled candidates"><i class="fas fa-user-check"></i> ${enrolledCount} enrolled</span>
+                    </div>
+
+                    <!-- Right: Actions -->
                     <div class="prog-item__actions" onclick="event.stopPropagation()">
                         ${hasDetails ? `
                             <button class="btn btn-xs btn-ghost text-muted" onclick="toggleProgDetails('${p.id}', event)" title="View topics and criteria">
@@ -4942,9 +4984,13 @@ function renderLivePrograms(activeList) {
                         <span class="lifecycle-card-title"><bdi dir="auto">${escapeHtml(p.name)}</bdi></span>
                         <span class="live-pill"><span class="sidebar-live-dot"></span> LIVE</span>
                         ${lockBadge}
-                        <span class="lifecycle-subtext">${escapeHtml(p.section)} · ${escapeHtml(p.type)} · ${escapeHtml(p.venue || 'Main Stage')} · ${escapeHtml(timeText)}</span>
+                        ${window.renderProgramBadges(p)}
                     </div>
                     <div class="lifecycle-card-meta">
+                        <span class="lifecycle-meta-text"><i class="far fa-clock"></i> ${escapeHtml(timeText)}</span>
+                        <span class="meta-dot">·</span>
+                        <span class="lifecycle-meta-text"><i class="fas fa-map-marker-alt"></i> ${escapeHtml(p.venue || 'Main Stage')}</span>
+                        <span class="meta-dot">·</span>
                         <span class="lifecycle-meta-text"><i class="fas fa-gavel text-dim"></i> Judges: <b>${uniqueJudges}/${judgesTotal}</b></span>
                         <span class="meta-dot">·</span>
                         <span class="lifecycle-meta-text"><i class="fas fa-users text-dim"></i> Candidates: <b>${scoredCount}/${regs.length}</b></span>
@@ -5093,9 +5139,13 @@ function renderReadyToDeployPrograms(readyList) {
                         ${codeBadge}
                         <span class="lifecycle-card-title"><bdi dir="auto">${escapeHtml(p.name)}</bdi></span>
                         ${statusBadge}
-                        <span class="lifecycle-subtext">${escapeHtml(p.section)} · ${escapeHtml(p.type)} · ${escapeHtml(timeText)}</span>
+                        ${window.renderProgramBadges(p)}
                     </div>
                     <div class="lifecycle-card-meta">
+                        <span class="lifecycle-meta-text"><i class="far fa-clock"></i> ${escapeHtml(timeText)}</span>
+                        <span class="meta-dot">·</span>
+                        <span class="lifecycle-meta-text"><i class="fas fa-user-friends"></i> Cap: ${p.max_team_entries || 1}/tm</span>
+                        <span class="meta-dot">·</span>
                         <span class="lifecycle-meta-text"><i class="fas fa-users text-dim"></i> <b>${confirmed.length}</b> candidates confirmed (${confirmedTeams} teams)</span>
                     </div>
                 </div>
@@ -6272,22 +6322,63 @@ window.openEditProgModal = function(progId) {
     if (elCode) elCode.value = prog.code || '';
     if (elName) elName.value = prog.name || '';
     if (elSec) {
-        elSec.value = prog.section || 'Senior';
+        const targetSec = (prog.section || 'Senior').trim();
+        let matchedOpt = Array.from(elSec.options).find(opt => opt.value === targetSec || opt.value.toLowerCase() === targetSec.toLowerCase());
+        if (!matchedOpt) {
+            if (targetSec.toLowerCase() === 'public' || targetSec.toLowerCase() === 'public zone') {
+                matchedOpt = Array.from(elSec.options).find(opt => opt.value === 'Public Zone' || opt.value === 'Public');
+            } else if (targetSec.toLowerCase() === 'general') {
+                matchedOpt = Array.from(elSec.options).find(opt => opt.value === 'General' || opt.value === 'Public Zone');
+            }
+        }
+        if (!matchedOpt && targetSec) {
+            matchedOpt = document.createElement('option');
+            matchedOpt.value = targetSec;
+            matchedOpt.textContent = targetSec;
+            elSec.appendChild(matchedOpt);
+        }
+        elSec.value = matchedOpt ? matchedOpt.value : targetSec;
         if (typeof CustomSelect !== 'undefined' && typeof CustomSelect.sync === 'function') CustomSelect.sync(elSec);
+    }
+    const elMaxSquads = document.getElementById('editProgMaxSquads');
+    if (elMaxSquads) {
+        const pSquads = prog.max_squads || (typeof RulesEngine !== 'undefined' && typeof RulesEngine.getProgramMaxSquads === 'function' ? RulesEngine.getProgramMaxSquads(prog) : 1);
+        elMaxSquads.value = String(pSquads || 1);
+        if (typeof CustomSelect !== 'undefined' && typeof CustomSelect.sync === 'function') CustomSelect.sync(elMaxSquads);
     }
     if (elType) {
         elType.value = prog.type || 'Stage';
         if (typeof CustomSelect !== 'undefined' && typeof CustomSelect.sync === 'function') CustomSelect.sync(elType);
     }
+    const elFormat = document.getElementById('editProgFormat');
     const elQuota = document.getElementById('editProgQuotaType');
     const elPoints = document.getElementById('editProgPointsScope');
+    const isProgGroup = (typeof RulesEngine !== 'undefined' && typeof RulesEngine.isGroup === 'function') 
+        ? RulesEngine.isGroup(prog) 
+        : (prog.format === 'group' || prog.is_group || (prog.participants && parseInt(prog.participants, 10) >= 3));
+    if (elFormat) {
+        elFormat.value = prog.format || (isProgGroup ? 'group' : 'solo');
+        if (typeof CustomSelect !== 'undefined' && typeof CustomSelect.sync === 'function') {
+            CustomSelect.sync(elFormat);
+        } else if (elFormat._customSelectInstance && typeof elFormat._customSelectInstance.sync === 'function') {
+            elFormat._customSelectInstance.sync();
+        }
+    }
     if (elQuota) {
-        elQuota.value = prog.quota_type || (prog.type === 'Stage' ? 'stage_quota' : prog.type === 'Non-Stage' ? 'non_stage_quota' : 'non_quota');
-        if (typeof CustomSelect !== 'undefined' && typeof CustomSelect.sync === 'function') CustomSelect.sync(elQuota);
+        elQuota.value = prog.quota_type || (prog.is_free_item || isProgGroup ? 'non_quota' : (prog.type === 'Stage' ? 'stage_quota' : prog.type === 'Non-Stage' ? 'non_stage_quota' : 'non_quota'));
+        if (typeof CustomSelect !== 'undefined' && typeof CustomSelect.sync === 'function') {
+            CustomSelect.sync(elQuota);
+        } else if (elQuota._customSelectInstance && typeof elQuota._customSelectInstance.sync === 'function') {
+            elQuota._customSelectInstance.sync();
+        }
     }
     if (elPoints) {
-        elPoints.value = prog.points_attribution || (prog.is_group || prog.type === 'Public' ? 'team_only' : prog.type === 'Special' ? 'none' : 'both');
-        if (typeof CustomSelect !== 'undefined' && typeof CustomSelect.sync === 'function') CustomSelect.sync(elPoints);
+        elPoints.value = prog.points_attribution || (isProgGroup || prog.type === 'Public' ? 'team_only' : prog.type === 'Special' ? 'none' : 'both');
+        if (typeof CustomSelect !== 'undefined' && typeof CustomSelect.sync === 'function') {
+            CustomSelect.sync(elPoints);
+        } else if (elPoints._customSelectInstance && typeof elPoints._customSelectInstance.sync === 'function') {
+            elPoints._customSelectInstance.sync();
+        }
     }
     
     const std = prog.std_time_minutes || 5;
@@ -6349,26 +6440,19 @@ window.handleSaveEditProg = async function(e) {
 
     const code = (document.getElementById('editProgCode')?.value || '').trim().toUpperCase();
     const name = (document.getElementById('editProgName')?.value || '').trim();
-    let section = document.getElementById('editProgSection')?.value || 'Prime Zone';
+    let section = document.getElementById('editProgSection')?.value || (prog ? prog.section : 'Public Zone');
     let type = document.getElementById('editProgType')?.value || 'Stage';
-    let is_group = false;
-    if (type === 'Public' || type === 'Group') {
-        type = 'Public';
-        section = 'Public Zone';
-        is_group = true;
-    } else {
-        if (section === 'Public Zone' || section === 'General') {
-            const activeSecs = (window.gRules || []).map(r => (r.section || '').trim()).filter(s => s && !s.toLowerCase().includes('public') && s.toLowerCase() !== 'general');
-            section = activeSecs[0] || 'Section 1';
-        }
-    }
     const rawTime = (document.getElementById('editProgTime')?.value || '5+1').trim();
     const rawParticipants = (document.getElementById('editProgParticipants')?.value || '1').trim();
+    const maxEntries = parseParticipantLimit(rawParticipants);
+    const max_squads = parseInt(document.getElementById('editProgMaxSquads')?.value || 1, 10) || 1;
+    const format = document.getElementById('editProgFormat')?.value || (maxEntries >= 3 ? 'group' : 'solo');
+    let is_group = (format === 'group' || type === 'Public' || type === 'Group' || maxEntries >= 3);
     const compMethod = (document.getElementById('editProgMethod')?.value || '').trim();
     const venue = document.getElementById('editProgVenue')?.value || '';
     const schedule_date = document.getElementById('editProgScheduleDate')?.value || null;
     const schedule_time = document.getElementById('editProgScheduleTime')?.value || null;
-    const quota_type = document.getElementById('editProgQuotaType')?.value || (type === 'Stage' ? 'stage_quota' : type === 'Non-Stage' ? 'non_stage_quota' : 'non_quota');
+    const quota_type = document.getElementById('editProgQuotaType')?.value || (is_group ? 'non_quota' : (type === 'Stage' ? 'stage_quota' : type === 'Non-Stage' ? 'non_stage_quota' : 'non_quota'));
     const points_attribution = document.getElementById('editProgPointsScope')?.value || (is_group || type === 'Public' ? 'team_only' : type === 'Special' ? 'none' : 'both');
 
     // If criteria is locked, STRICTLY preserve original judging_criteria and criteria_snapshot
@@ -6386,8 +6470,7 @@ window.handleSaveEditProg = async function(e) {
     const rules = (document.getElementById('editProgRules')?.value || '').trim();
 
     const timeSpec = parseTimeSpec(rawTime);
-    const maxEntries = parseParticipantLimit(rawParticipants);
-    const isFree = (type === 'General' || type === 'Special');
+    const isFree = (quota_type === 'non_quota' || type === 'Special');
 
     try {
         const updatePayload = {
@@ -6395,6 +6478,7 @@ window.handleSaveEditProg = async function(e) {
             name,
             section,
             type,
+            format,
             quota_type,
             points_attribution,
             venue,
@@ -6409,7 +6493,8 @@ window.handleSaveEditProg = async function(e) {
             topics,
             special_rules: rules,
             description: [compMethod ? `Method: ${compMethod}` : '', topics ? `Topics: ${topics}` : '', rules ? `Rules: ${rules}` : ''].filter(Boolean).join(' | '),
-            is_free_item: isFree
+            is_free_item: isFree,
+            max_squads
         };
 
         if (snapshot && Array.isArray(snapshot) && snapshot.length > 0) {
@@ -6417,6 +6502,15 @@ window.handleSaveEditProg = async function(e) {
         }
 
         await FestDB.updateProgram(id, updatePayload);
+
+        if (prog) {
+            prog.format = format;
+            prog.quota_type = quota_type;
+            prog.points_attribution = points_attribution;
+            prog.is_free_item = isFree;
+            prog.is_group = is_group;
+            prog.max_squads = max_squads;
+        }
 
         closeModal('editProgModal');
         showToast(`Updated programme '${name}'!`, 'success');
@@ -6604,10 +6698,13 @@ function handleBulkProgramsCSV(e) {
                 ]);
 
                 let rawSec = getVal(['Section', 'Sec', 'Division', 'Category Section', 'Grade', 'Level']);
+                let rawFormat = getVal(['Performance Format', 'Format', 'Event Format', 'Category Format', 'Grouping']);
                 let rawType = getVal(['Program Type', 'Programme Type', 'Type', 'Prog Type', 'Stage Type', 'Event Type']);
                 let rawTime = getVal(['Time', 'Duration', 'Time Limit', 'Timer', 'Time (Min)', 'Minutes', 'Min', 'Timing']);
                 let rawParticipants = getVal(['Participants', 'Participant', 'Team Limit', 'Participant Limit', 'Limit', 'Max Participants', 'Entries', 'Cap', 'Team Cap', 'Count']);
-                let compMethod = getVal(['Competition Method', 'Method', 'Mode', 'Format', 'Medium']);
+                let rawQuota = getVal(['Quota Type', 'Quota', 'Quota Counting', 'Quota Status']);
+                let rawPoints = getVal(['Points Attribution', 'Points Scope', 'Points', 'Championship Points', 'Shield Points']);
+                let compMethod = getVal(['Competition Method', 'Method', 'Mode', 'Medium']);
                 let judgingCriteria = getVal(['Judging Criteria', 'Criteria', 'Judging', 'Evaluation Criteria', 'Rubrics', 'Rubric', 'Marks']);
                 let topics = getVal(['Topics', 'Topic', 'Theme', 'Themes', 'Subject', 'Subjects']);
                 let specialRules = getVal(['Special Rules', 'Rules', 'Special Rule', 'Rule', 'Instructions', 'Guidelines', 'Remarks', 'Notes', 'Note']);
@@ -6699,6 +6796,45 @@ function handleBulkProgramsCSV(e) {
                     code = `${section[0].toUpperCase()}${String(i + 1).padStart(2, '0')}`;
                 }
 
+                // Performance Format
+                let format = 'solo';
+                const fmtLower = (rawFormat || '').toLowerCase();
+                if (fmtLower.includes('group') || fmtLower.includes('pair') || fmtLower.includes('team') || fmtLower.includes('collab')) {
+                    format = 'group';
+                } else if (fmtLower.includes('solo') || fmtLower.includes('indiv')) {
+                    format = 'solo';
+                } else if (maxEntries >= 3 || type === 'Public' || type === 'Group') {
+                    format = 'group';
+                } else if (maxEntries === 2 && (t.includes('group') || (rawQuota && rawQuota.toLowerCase().includes('free')) || (rawPoints && rawPoints.toLowerCase().includes('team')))) {
+                    format = 'group';
+                }
+
+                // Quota Type
+                let quota_type = '';
+                const qLower = (rawQuota || '').toLowerCase();
+                if (qLower.includes('non-stage') || qLower.includes('off-stage') || qLower.includes('non stage')) {
+                    quota_type = 'non_stage_quota';
+                } else if (qLower.includes('stage') && !qLower.includes('non') && !qLower.includes('off')) {
+                    quota_type = 'stage_quota';
+                } else if (qLower.includes('non-quota') || qLower.includes('non quota') || qLower.includes('free')) {
+                    quota_type = 'non_quota';
+                } else {
+                    quota_type = (format === 'group') ? 'non_quota' : (type === 'Stage' ? 'stage_quota' : type === 'Non-Stage' ? 'non_stage_quota' : 'non_quota');
+                }
+
+                // Points Attribution
+                let points_attribution = '';
+                const pLower = (rawPoints || '').toLowerCase();
+                if (pLower.includes('team') && !pLower.includes('student')) {
+                    points_attribution = 'team_only';
+                } else if (pLower.includes('none') || pLower.includes('no points')) {
+                    points_attribution = 'none';
+                } else if (pLower.includes('both') || pLower.includes('student') || pLower.includes('full')) {
+                    points_attribution = 'both';
+                } else {
+                    points_attribution = (format === 'group' || type === 'Public') ? 'team_only' : (type === 'Special' ? 'none' : 'both');
+                }
+
                 let desc = '';
                 const parts = [];
                 if (compMethod) parts.push(`Method: ${compMethod}`);
@@ -6706,7 +6842,7 @@ function handleBulkProgramsCSV(e) {
                 if (specialRules) parts.push(`Rules: ${specialRules}`);
                 desc = parts.join(' | ');
 
-                const isFree = (type === 'General' || type === 'Special');
+                const isFree = (quota_type === 'non_quota' || type === 'Special');
 
                 list.push({
                     code: code,
@@ -6714,6 +6850,9 @@ function handleBulkProgramsCSV(e) {
                     category: category || 'General',
                     section: section,
                     type: type,
+                    format: format,
+                    quota_type: quota_type,
+                    points_attribution: points_attribution,
                     std_time_minutes: timeSpec.stdMin,
                     grace_time_minutes: timeSpec.graceMin,
                     participants: maxEntries.toString(),
@@ -6752,6 +6891,7 @@ function downloadSampleProgrammesCSV() {
         "Program ID",
         "Program Name",
         "Section",
+        "Performance Format",
         "Program Type",
         "Time",
         "Participants",
@@ -6763,28 +6903,36 @@ function downloadSampleProgrammesCSV() {
         "Special Rules"
     ];
 
-    // Detect active festival sections dynamically
-    let activeSecs = [];
+    // Detect active student festival sections (Junior, Senior)
+    let studentSecs = [];
     if (Array.isArray(window.gRules)) {
         window.gRules.forEach(r => {
             const s = (r.section || '').trim();
             if (s && !s.toLowerCase().startsWith('general') && !s.toLowerCase().startsWith('public')) {
-                if (!activeSecs.includes(s)) activeSecs.push(s);
+                const norm = (typeof RulesEngine !== 'undefined' && RulesEngine.normalizeSection) ? RulesEngine.normalizeSection(s) : s;
+                if (!studentSecs.includes(norm)) studentSecs.push(norm);
             }
         });
     }
-    if (activeSecs.length === 0) activeSecs = ['Sub Junior', 'Junior', 'Senior'];
+    if (studentSecs.length === 0) studentSecs = ['Junior', 'Senior'];
 
     const sampleRows = [];
-    activeSecs.forEach((sec, idx) => {
+    // 1. Section-specific Solo & Quota events (Junior, Senior)
+    studentSecs.forEach((sec, idx) => {
         const pNum1 = String(idx * 2 + 1).padStart(2, '0');
         const pNum2 = String(idx * 2 + 2).padStart(2, '0');
         const pLetter = (sec.replace(/[^a-zA-Z]/g, '')[0] || 'P').toUpperCase();
-        sampleRows.push([`${pLetter}${pNum1}`, `Elocution (${sec})`, sec, "Stage", "5+1", "1", "Counts as Stage Quota", "Student + Team", "Live Speech", "Content (40), Delivery (30), Language (30)", "Youth & Technology, Faith in Modern World", "No paper reading allowed"]);
-        sampleRows.push([`${pLetter}${pNum2}`, `Pencil Drawing (${sec})`, sec, "Non-Stage", "60+5", "2", "Counts as Non-Stage Quota", "Student + Team", "Live Art", "Creativity (40), Neatness (30), Concept (30)", "Nature & Peace", "Bring your own drawing materials"]);
+        sampleRows.push([`${pLetter}${pNum1}`, `Elocution (${sec})`, sec, "Solo", "Stage", "5+1", "1", "Counts as Stage Quota", "Student + Team", "Live Speech", "Content (40), Delivery (30), Language (30)", "Youth & Technology, Faith in Modern World", "No paper reading allowed"]);
+        sampleRows.push([`${pLetter}${pNum2}`, `Pencil Drawing (${sec})`, sec, "Solo", "Non-Stage", "60+5", "2", "Counts as Non-Stage Quota", "Student + Team", "Live Art", "Creativity (40), Neatness (30), Concept (30)", "Nature & Peace", "Bring your own drawing materials"]);
     });
-    sampleRows.push(["PUB01", "Group Song", "Public Zone", "Public", "7+1", "8", "Free / Non-Quota", "Team Only", "Choral Performance", "Harmony (40), Rhythm (30), Melody (30)", "General", "Open to all team members"]);
-    sampleRows.push(["SP01", "Special Exhibition", activeSecs[0] || "Exhibition", "Special", "10+2", "1", "Free / Non-Quota", "No Points", "Showcase", "Creativity (50), Effort (50)", "Innovation", "Outside competition championship"]);
+
+    // 2. General Section events (Open across Junior & Senior candidates)
+    sampleRows.push(["G01", "General Group Song", "General", "Group", "Stage", "7+1", "8", "Free / Non-Quota", "Team Only", "Choral Performance", "Harmony (40), Rhythm (30), Melody (30)", "Heritage & Unity", "Open to all team members across Junior and Senior"]);
+    sampleRows.push(["G02", "Bilingual Speech", "General", "Solo", "Stage", "5+1", "1", "Counts as Stage Quota", "Student + Team", "Live Speech", "Content (40), Delivery (30), Language (30)", "Assigned on spot", "Open to both Junior and Senior candidates"]);
+    sampleRows.push(["G03", "Digital Painting", "General", "Solo", "Non-Stage", "60+5", "2", "Counts as Non-Stage Quota", "Student + Team", "Live Art & Design", "Creativity (40), Technical Skill (30), Concept (30)", "Art Alive 2026", "Open to all registered candidates"]);
+
+    // 3. Special Exhibition event
+    sampleRows.push(["SP01", "Festival Exhibition", "General", "Solo", "Special", "10+2", "1", "Free / Non-Quota", "No Points", "Showcase", "Creativity (50), Effort (50)", "Innovation", "Outside competition championship"]);
 
     const csvContent = [headers.join(","), ...sampleRows.map(r => r.map(c => `"${c.replace(/"/g, '""')}"`).join(","))].join("\n");
     const blob = new Blob(["\uFEFF" + csvContent], { type: 'text/csv;charset=utf-8;' });
@@ -6796,28 +6944,21 @@ function downloadSampleProgrammesCSV() {
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
-    showToast("Downloaded official 10-column programmes CSV template", "info");
+    showToast("Downloaded official programmes CSV template with General section", "info");
 }
 
 async function handleCreateProgram(e) {
     e.preventDefault();
     const code = (document.getElementById('newProgCode')?.value || '').trim().toUpperCase();
     const name = document.getElementById('newProgName').value.trim();
-    let section = document.getElementById('newProgSection').value;
-    let type = document.getElementById('newProgType').value;
-    let is_group = false;
-    if (type === 'Public' || type === 'Group') {
-        type = 'Public';
-        section = 'Public Zone';
-        is_group = true;
-    } else {
-        if (section === 'Public Zone' || section === 'General') {
-            const activeSecs = (window.gRules || []).map(r => (r.section || '').trim()).filter(s => s && !s.toLowerCase().includes('public') && s.toLowerCase() !== 'general');
-            section = activeSecs[0] || 'Section 1';
-        }
-    }
+    let section = document.getElementById('newProgSection')?.value || 'Public Zone';
+    let type = document.getElementById('newProgType')?.value || 'Stage';
     const rawTime = (document.getElementById('newProgTime')?.value || '5+1').trim();
     const rawParticipants = (document.getElementById('newProgParticipants')?.value || '1').trim();
+    const maxEntries = parseParticipantLimit(rawParticipants);
+    const max_squads = parseInt(document.getElementById('newProgMaxSquads')?.value || 1, 10) || 1;
+    const format = document.getElementById('newProgFormat')?.value || (maxEntries >= 3 ? 'group' : 'solo');
+    let is_group = (format === 'group' || type === 'Public' || type === 'Group' || maxEntries >= 3);
     const compMethod = (document.getElementById('newProgMethod')?.value || '').trim();
     const criteria = (document.getElementById('newProgCriteria')?.value || '').trim();
     const topics = (document.getElementById('newProgTopics')?.value || '').trim();
@@ -6825,12 +6966,11 @@ async function handleCreateProgram(e) {
     const venue = document.getElementById('newProgVenue')?.value || '';
     const schedule_date = document.getElementById('newProgScheduleDate')?.value || null;
     const schedule_time = document.getElementById('newProgScheduleTime')?.value || null;
-    const quota_type = document.getElementById('newProgQuotaType')?.value || (type === 'Stage' ? 'stage_quota' : type === 'Non-Stage' ? 'non_stage_quota' : 'non_quota');
+    const quota_type = document.getElementById('newProgQuotaType')?.value || (is_group ? 'non_quota' : (type === 'Stage' ? 'stage_quota' : type === 'Non-Stage' ? 'non_stage_quota' : 'non_quota'));
     const points_attribution = document.getElementById('newProgPointsScope')?.value || (is_group || type === 'Public' ? 'team_only' : type === 'Special' ? 'none' : 'both');
 
     const timeSpec = parseTimeSpec(rawTime);
-    const maxEntries = parseParticipantLimit(rawParticipants);
-    const isFree = (type === 'General' || type === 'Special');
+    const isFree = (quota_type === 'non_quota' || type === 'Special');
 
     await FestDB.createProgram({ 
         code,
@@ -6838,6 +6978,7 @@ async function handleCreateProgram(e) {
         category: 'General',
         section, 
         type,
+        format,
         quota_type,
         points_attribution, 
         venue,
@@ -6848,6 +6989,7 @@ async function handleCreateProgram(e) {
         grace_time_minutes: timeSpec.graceMin,
         participants: maxEntries.toString(),
         max_team_entries: maxEntries,
+        max_squads,
         competition_method: compMethod,
         judging_criteria: criteria,
         topics,
@@ -7285,12 +7427,20 @@ async function handleDeployProgram(e) {
         const confRegs = (gRegistrations || []).filter(r => r.program_id === progId && r.status === 'confirmed');
         const missingLots = confRegs.filter(r => !r.lot_code || !r.lot_code.trim());
         if (missingLots.length > 0) {
-            const confirmAction = confirm(
-                `⚠️ Lot Drawing Required!\n\n` +
-                `This programme is set to require stage lot numbers, but ${missingLots.length} of ${confRegs.length} participants do not have lot codes assigned yet.\n\n` +
-                `• Click "OK" to AUTO-ASSIGN random lots and deploy to stage immediately.\n` +
-                `• Click "Cancel" to stop deployment and review manually.`
-            );
+            let confirmAction = false;
+            const lotPromptMsg = `This programme requires stage lot numbers, but ${missingLots.length} of ${confRegs.length} participants do not have lot codes assigned yet.\n\n• Click "Auto-Assign & Deploy" to assign random lots and deploy immediately.\n• Click "Cancel" to stop deployment and review manually.`;
+            if (typeof window.showConfirmModal === 'function') {
+                confirmAction = await window.showConfirmModal({
+                    title: "⚠️ Lot Drawing Required",
+                    message: lotPromptMsg,
+                    confirmText: "Auto-Assign & Deploy",
+                    cancelText: "Cancel",
+                    type: "warning",
+                    icon: "fa-random"
+                });
+            } else {
+                confirmAction = confirm(`⚠️ Lot Drawing Required!\n\n${lotPromptMsg}`);
+            }
             if (confirmAction) {
                 await autoAssignLotsForProg(progId);
             } else {
@@ -8448,7 +8598,7 @@ window.updateQuotaSummary = function(section) {
     const group = parseInt(document.getElementById(`rule_group_${section}`)?.value || 0, 10);
     const summaryEl = document.getElementById(`quota_summary_${section}`);
     if (summaryEl) {
-        summaryEl.innerHTML = `<i class="fas fa-layer-group text-muted"></i> Limit: <b>${stage} Stage</b> + <b>${nonStage} Non-Stage</b> + <b>${group} Public</b>`;
+        summaryEl.innerHTML = `<i class="fas fa-layer-group text-muted"></i> Limit: <b>${stage} Stage</b> + <b>${nonStage} Non-Stage</b> + <b>${group} Group</b>`;
     }
 };
 
@@ -8462,15 +8612,37 @@ function renderRulesTable() {
     let rules = Array.isArray(gRules) ? [...gRules] : [];
     rules = rules.filter(r => {
         const s = (r.section || '').toLowerCase();
-        return s !== 'general' && s !== 'public zone' && s !== 'public';
+        return s !== 'public zone' && s !== 'public';
     });
 
-    if (!rules || rules.length === 0) {
-        rules = [
-            { id: 'rule-prime', section: 'Prime Zone', max_stage_items: 3, max_non_stage_items: 4, max_group_items: 4 },
-            { id: 'rule-core', section: 'Core Zone', max_stage_items: 2, max_non_stage_items: 3, max_group_items: 4 }
-        ];
-    }
+    rules = rules.map(r => {
+        let sec = (r.section || '').trim();
+        if (typeof RulesEngine !== 'undefined' && RulesEngine.normalizeSection) {
+            sec = RulesEngine.normalizeSection(sec);
+        }
+        return { ...r, section: sec };
+    });
+
+    // Load General Section mode from storage (default: 'integrated')
+    const generalMode = (typeof FestDB !== 'undefined' && FestDB.getGeneralMode) ? FestDB.getGeneralMode() : (localStorage.getItem('FEST_GENERAL_MODE') || 'integrated');
+    window.gGeneralMode = generalMode;
+
+    // Ensure all 3 canonical festival sections exist (Junior, Senior, General)
+    const hasSec = (name) => rules.some(r => (r.section || '').toLowerCase() === name.toLowerCase());
+    if (!hasSec('Junior')) rules.push({ id: 'rule-junior', section: 'Junior', max_stage_items: 2, max_non_stage_items: 3, max_group_items: 4 });
+    if (!hasSec('Senior')) rules.push({ id: 'rule-senior', section: 'Senior', max_stage_items: 3, max_non_stage_items: 4, max_group_items: 4 });
+    if (!hasSec('General')) rules.push({ id: 'rule-general', section: 'General', max_stage_items: 2, max_non_stage_items: 3, max_group_items: 4 });
+
+    // Priority sort: Junior, Senior, General, followed by custom sections
+    const priorityOrder = ['junior', 'senior', 'general'];
+    rules.sort((a, b) => {
+        const idxA = priorityOrder.indexOf((a.section || '').toLowerCase());
+        const idxB = priorityOrder.indexOf((b.section || '').toLowerCase());
+        if (idxA !== -1 && idxB !== -1) return idxA - idxB;
+        if (idxA !== -1) return -1;
+        if (idxB !== -1) return 1;
+        return (a.section || '').localeCompare(b.section || '');
+    });
 
     if (container) {
         let cardsHtml = '';
@@ -8482,15 +8654,22 @@ function renderRulesTable() {
             const nonStageVal = rule.max_non_stage_items !== undefined ? rule.max_non_stage_items : 3;
 
             // Section color schemes & icons
-            const palette = [
-                { border: '#EE2524', bg: 'rgba(238, 37, 36, 0.08)', text: '#EE2524', icon: 'fa-user-graduate', badge: 'Section 1' },
-                { border: '#F5761F', bg: 'rgba(245, 118, 31, 0.08)', text: '#F5761F', icon: 'fa-child', badge: 'Section 2' },
-                { border: '#10B981', bg: 'rgba(16, 185, 129, 0.08)', text: '#10B981', icon: 'fa-shapes', badge: 'Section 3' },
-                { border: '#3B82F6', bg: 'rgba(59, 130, 246, 0.08)', text: '#3B82F6', icon: 'fa-award', badge: 'Section 4' },
-                { border: '#8B5CF6', bg: 'rgba(139, 92, 246, 0.08)', text: '#8B5CF6', icon: 'fa-star', badge: 'Section 5' }
-            ];
-            const p = palette[idx % palette.length];
-            const canDelete = rules.length > 1;
+            let p;
+            const lowSec = rawSec.toLowerCase();
+            if (lowSec === 'junior') {
+                p = { border: '#F5761F', bg: 'rgba(245, 118, 31, 0.08)', text: '#F5761F', icon: 'fa-child', badge: 'Junior Section' };
+            } else if (lowSec === 'senior') {
+                p = { border: '#8B5CF6', bg: 'rgba(139, 92, 246, 0.08)', text: '#8B5CF6', icon: 'fa-user-graduate', badge: 'Senior Section' };
+            } else if (lowSec === 'general') {
+                p = { border: '#2563EB', bg: 'rgba(37, 99, 235, 0.08)', text: '#2563EB', icon: 'fa-globe', badge: 'Open Section • All Students' };
+            } else {
+                const palette = [
+                    { border: '#10B981', bg: 'rgba(16, 185, 129, 0.08)', text: '#10B981', icon: 'fa-shapes', badge: `Section ${idx + 1}` },
+                    { border: '#3B82F6', bg: 'rgba(59, 130, 246, 0.08)', text: '#3B82F6', icon: 'fa-award', badge: `Section ${idx + 1}` }
+                ];
+                p = palette[idx % palette.length];
+            }
+            const canDelete = !['junior', 'senior', 'general'].includes(lowSec);
 
             cardsHtml += `
                 <div class="quota-card" style="border: 1.5px solid var(--border); border-top: 4px solid ${p.text}; background: var(--surface-1); border-radius: 16px; overflow: hidden; box-shadow: var(--shadow-sm, 0 4px 14px rgba(0,0,0,0.04)); display: flex; flex-direction: column; justify-content: space-between; gap: 0;">
@@ -8501,7 +8680,7 @@ function renderRulesTable() {
                             </span>
                             <div style="flex: 1; min-width: 0;">
                                 <div style="font-size: 10.5px; font-weight: 700; color: var(--text-2); text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 3px;">
-                                    Section Name <small style="text-transform:none; font-weight:500; opacity: 0.85;">(Editable)</small>
+                                    ${p.badge} ${lowSec === 'general' ? '<span class="badge badge-blue fs-10 ml-1">Open Events (G01–G45)</span>' : ''}
                                 </div>
                                 <input type="text" id="rule_sec_name_${safeSecId}" value="${escapeHtml(rawSec)}" data-orig-name="${escapeHtml(rawSec)}" class="form-control" style="font-weight: 800; font-size: 14px; padding: 5px 10px; height: 34px; border: 1.5px solid var(--border); border-radius: 8px; width: 100%; background: var(--surface-1);" placeholder="Section Name">
                             </div>
@@ -8514,7 +8693,68 @@ function renderRulesTable() {
                             ` : ''}
                         </div>
                     </div>
+                    ${lowSec === 'general' ? `
+                        <!-- General Section: 2-Mode Selector -->
+                        <div style="padding: 12px 18px 0 18px;">
+                            <div style="font-size: 10.5px; font-weight: 700; color: var(--text-2); text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 8px;">
+                                <i class="fas fa-sliders-h mr-1"></i> General Events Mode
+                            </div>
+                            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                                <button type="button" onclick="setGeneralMode('integrated')" id="genMode_integrated"
+                                    style="flex: 1; min-width: 120px; padding: 9px 12px; border-radius: 10px; border: 2px solid ${(window.gGeneralMode||'integrated')==='integrated'?'#2563EB':'var(--border)'}; background: ${(window.gGeneralMode||'integrated')==='integrated'?'rgba(37,99,235,0.08)':'var(--surface-2)'}; cursor: pointer; text-align: left; transition: all 0.2s;">
+                                    <div style="font-size: 12px; font-weight: 800; color: ${(window.gGeneralMode||'integrated')==='integrated'?'#2563EB':'var(--text-0)'};">
+                                        <i class="fas fa-link mr-1"></i> Integrated ${(window.gGeneralMode||'integrated')==='integrated'?'<span style=\"float:right;background:#2563EB;color:#fff;border-radius:5px;padding:1px 6px;font-size:10px;\">Active</span>':''}
+                                    </div>
+                                    <div style="font-size: 10.5px; color: var(--text-2); margin-top: 3px; line-height: 1.4;">
+                                        Solo events share the student&#39;s Junior/Senior quota. Open to all sections.
+                                    </div>
+                                </button>
+                                <button type="button" onclick="setGeneralMode('bonus')" id="genMode_bonus"
+                                    style="flex: 1; min-width: 120px; padding: 9px 12px; border-radius: 10px; border: 2px solid ${(window.gGeneralMode||'integrated')==='bonus'?'#10B981':'var(--border)'}; background: ${(window.gGeneralMode||'integrated')==='bonus'?'rgba(16,185,129,0.08)':'var(--surface-2)'}; cursor: pointer; text-align: left; transition: all 0.2s;">
+                                    <div style="font-size: 12px; font-weight: 800; color: ${(window.gGeneralMode||'integrated')==='bonus'?'#10B981':'var(--text-0)'};">
+                                        <i class="fas fa-plus-circle mr-1"></i> Bonus Quota ${(window.gGeneralMode||'integrated')==='bonus'?'<span style=\"float:right;background:#10B981;color:#fff;border-radius:5px;padding:1px 6px;font-size:10px;\">Active</span>':''}
+                                    </div>
+                                    <div style="font-size: 10.5px; color: var(--text-2); margin-top: 3px; line-height: 1.4;">
+                                        Separate General allowance per student (extra on top of Junior/Senior quota).
+                                    </div>
+                                </button>
+                            </div>
+                            <div style="margin-top: 10px; background: rgba(37,99,235,0.05); border-left: 3px solid #2563EB; border-radius: 0 8px 8px 0; padding: 7px 12px; font-size: 11px; color: var(--text-1); line-height: 1.5;">
+                                <i class="fas fa-trophy text-blue mr-1"></i>
+                                <strong>Points:</strong> Solo General winners earn <strong>Student + Team</strong> points. Group General winners earn <strong>Team Only</strong> points.
+                            </div>
+                        </div>
+                    ` : ''}
                     <div class="quota-card-body" style="padding: 14px 18px; display: flex; flex-direction: column; gap: 10px;">
+                        ${lowSec === 'general' && (window.gGeneralMode||'integrated') === 'integrated' ? `
+                        <!-- Integrated Mode: info banner + group stepper only -->
+                        <div style="background: rgba(37,99,235,0.07); border-radius: 12px; padding: 14px 16px; display: flex; align-items: flex-start; gap: 12px;">
+                            <span style="width: 36px; height: 36px; border-radius: 10px; background: rgba(37,99,235,0.15); color: #2563EB; display: inline-flex; align-items: center; justify-content: center; font-size: 16px; flex-shrink: 0; margin-top: 2px;">
+                                <i class="fas fa-link"></i>
+                            </span>
+                            <div>
+                                <div style="font-size: 13px; font-weight: 800; color: #2563EB; margin-bottom: 4px;">Shares Student Quota</div>
+                                <div style="font-size: 11.5px; color: var(--text-1); line-height: 1.6;">
+                                    General solo events count towards the student&#39;s normal <strong>Junior</strong> or <strong>Senior</strong> Stage/Non-Stage quota.
+                                    Any student from any section can enter — the slot simply comes from their own section&#39;s allowance.
+                                </div>
+                            </div>
+                        </div>
+                        <div class="quota-row-item" style="display: flex; align-items: center; justify-content: space-between; padding: 10px 12px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px; gap: 10px;">
+                            <div style="display: flex; align-items: center; gap: 10px; min-width: 0;">
+                                <span style="width: 32px; height: 32px; border-radius: 8px; background: rgba(59, 130, 246, 0.12); color: #3B82F6; display: inline-flex; align-items: center; justify-content: center; font-size: 14px; flex-shrink: 0;"><i class="fas fa-users"></i></span>
+                                <div style="min-width: 0;">
+                                    <div style="font-size: 13px; font-weight: 700; color: var(--text-0); line-height: 1.2;">Group Items</div>
+                                    <div style="font-size: 11px; color: var(--text-2); line-height: 1.2; margin-top: 2px;">Max General group events per student</div>
+                                </div>
+                            </div>
+                            <div class="quota-stepper-wrap" style="display: flex; align-items: center; gap: 3px; flex-shrink: 0;">
+                                <button type="button" class="quota-step-btn" onclick="stepQuota('${safeSecId}', 'group', -1)" style="width: 28px; height: 28px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface-1); color: var(--text-0); font-weight: 700; cursor: pointer; display: flex; align-items: center; justify-content: center;">-</button>
+                                <input type="number" id="rule_group_${safeSecId}" class="quota-input-field" value="${groupVal}" min="0" max="20" oninput="updateQuotaSummary('${safeSecId}')" style="width: 42px; height: 28px; text-align: center; font-weight: 700; font-size: 13.5px; border: 1px solid var(--border); border-radius: 6px; padding: 0; background: var(--surface-1); color: var(--text-0);">
+                                <button type="button" class="quota-step-btn" onclick="stepQuota('${safeSecId}', 'group', 1)" style="width: 28px; height: 28px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface-1); color: var(--text-0); font-weight: 700; cursor: pointer; display: flex; align-items: center; justify-content: center;">+</button>
+                            </div>
+                        </div>
+                        ` : `
                         <!-- Row 1: Stage Items -->
                         <div class="quota-row-item" style="display: flex; align-items: center; justify-content: space-between; padding: 10px 12px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px; gap: 10px;">
                             <div style="display: flex; align-items: center; gap: 10px; min-width: 0;">
@@ -8528,7 +8768,7 @@ function renderRulesTable() {
                             </div>
                             <div class="quota-stepper-wrap" style="display: flex; align-items: center; gap: 3px; flex-shrink: 0;">
                                 <button type="button" class="quota-step-btn" onclick="stepQuota('${safeSecId}', 'stage', -1)" title="Decrease stage limit" style="width: 28px; height: 28px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface-1); color: var(--text-0); font-weight: 700; cursor: pointer; display: flex; align-items: center; justify-content: center;">-</button>
-                                <input type="number" id="rule_stage_${safeSecId}" class="quota-input-field" value="${stageVal}" min="1" max="20" oninput="updateQuotaSummary('${safeSecId}')" style="width: 42px; height: 28px; text-align: center; font-weight: 700; font-size: 13.5px; border: 1px solid var(--border); border-radius: 6px; padding: 0; background: var(--surface-1); color: var(--text-0);">
+                                <input type="number" id="rule_stage_${safeSecId}" class="quota-input-field" value="${stageVal}" min="0" max="20" oninput="updateQuotaSummary('${safeSecId}')" style="width: 42px; height: 28px; text-align: center; font-weight: 700; font-size: 13.5px; border: 1px solid var(--border); border-radius: 6px; padding: 0; background: var(--surface-1); color: var(--text-0);">
                                 <button type="button" class="quota-step-btn" onclick="stepQuota('${safeSecId}', 'stage', 1)" title="Increase stage limit" style="width: 28px; height: 28px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface-1); color: var(--text-0); font-weight: 700; cursor: pointer; display: flex; align-items: center; justify-content: center;">+</button>
                             </div>
                         </div>
@@ -8546,32 +8786,33 @@ function renderRulesTable() {
                             </div>
                             <div class="quota-stepper-wrap" style="display: flex; align-items: center; gap: 3px; flex-shrink: 0;">
                                 <button type="button" class="quota-step-btn" onclick="stepQuota('${safeSecId}', 'nonstage', -1)" title="Decrease non-stage limit" style="width: 28px; height: 28px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface-1); color: var(--text-0); font-weight: 700; cursor: pointer; display: flex; align-items: center; justify-content: center;">-</button>
-                                <input type="number" id="rule_nonstage_${safeSecId}" class="quota-input-field" value="${nonStageVal}" min="1" max="20" oninput="updateQuotaSummary('${safeSecId}')" style="width: 42px; height: 28px; text-align: center; font-weight: 700; font-size: 13.5px; border: 1px solid var(--border); border-radius: 6px; padding: 0; background: var(--surface-1); color: var(--text-0);">
+                                <input type="number" id="rule_nonstage_${safeSecId}" class="quota-input-field" value="${nonStageVal}" min="0" max="20" oninput="updateQuotaSummary('${safeSecId}')" style="width: 42px; height: 28px; text-align: center; font-weight: 700; font-size: 13.5px; border: 1px solid var(--border); border-radius: 6px; padding: 0; background: var(--surface-1); color: var(--text-0);">
                                 <button type="button" class="quota-step-btn" onclick="stepQuota('${safeSecId}', 'nonstage', 1)" title="Increase non-stage limit" style="width: 28px; height: 28px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface-1); color: var(--text-0); font-weight: 700; cursor: pointer; display: flex; align-items: center; justify-content: center;">+</button>
                             </div>
                         </div>
 
-                        <!-- Row 3: Public Items -->
+                        <!-- Row 3: Group Items -->
                         <div class="quota-row-item" style="display: flex; align-items: center; justify-content: space-between; padding: 10px 12px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px; gap: 10px;">
                             <div style="display: flex; align-items: center; gap: 10px; min-width: 0;">
                                 <span style="width: 32px; height: 32px; border-radius: 8px; background: rgba(59, 130, 246, 0.12); color: #3B82F6; display: inline-flex; align-items: center; justify-content: center; font-size: 14px; flex-shrink: 0;">
                                     <i class="fas fa-users"></i>
                                 </span>
                                 <div style="min-width: 0;">
-                                    <div style="font-size: 13px; font-weight: 700; color: var(--text-0); line-height: 1.2;">Public Items</div>
-                                    <div style="font-size: 11px; color: var(--text-2); line-height: 1.2; margin-top: 2px;">Team & general public limits</div>
+                                    <div style="font-size: 13px; font-weight: 700; color: var(--text-0); line-height: 1.2;">Group Items</div>
+                                    <div style="font-size: 11px; color: var(--text-2); line-height: 1.2; margin-top: 2px;">Team & collaborative group limits</div>
                                 </div>
                             </div>
                             <div class="quota-stepper-wrap" style="display: flex; align-items: center; gap: 3px; flex-shrink: 0;">
-                                <button type="button" class="quota-step-btn" onclick="stepQuota('${safeSecId}', 'group', -1)" title="Decrease public limit" style="width: 28px; height: 28px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface-1); color: var(--text-0); font-weight: 700; cursor: pointer; display: flex; align-items: center; justify-content: center;">-</button>
+                                <button type="button" class="quota-step-btn" onclick="stepQuota('${safeSecId}', 'group', -1)" title="Decrease group limit" style="width: 28px; height: 28px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface-1); color: var(--text-0); font-weight: 700; cursor: pointer; display: flex; align-items: center; justify-content: center;">-</button>
                                 <input type="number" id="rule_group_${safeSecId}" class="quota-input-field" value="${groupVal}" min="0" max="20" oninput="updateQuotaSummary('${safeSecId}')" style="width: 42px; height: 28px; text-align: center; font-weight: 700; font-size: 13.5px; border: 1px solid var(--border); border-radius: 6px; padding: 0; background: var(--surface-1); color: var(--text-0);">
-                                <button type="button" class="quota-step-btn" onclick="stepQuota('${safeSecId}', 'group', 1)" title="Increase public limit" style="width: 28px; height: 28px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface-1); color: var(--text-0); font-weight: 700; cursor: pointer; display: flex; align-items: center; justify-content: center;">+</button>
+                                <button type="button" class="quota-step-btn" onclick="stepQuota('${safeSecId}', 'group', 1)" title="Increase group limit" style="width: 28px; height: 28px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface-1); color: var(--text-0); font-weight: 700; cursor: pointer; display: flex; align-items: center; justify-content: center;">+</button>
                             </div>
                         </div>
+                        `}
                     </div>
                     <div class="quota-card-footer" style="display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 18px; background: var(--surface-2); border-top: 1px solid var(--border); flex-wrap: wrap;">
                         <div class="quota-summary-badge fs-12 font-600" id="quota_summary_${safeSecId}" style="color: var(--text-muted, #64748b); display: flex; align-items: center; gap: 6px;">
-                            <i class="fas fa-layer-group text-primary"></i> Limit: <b>${stageVal} Stage</b> + <b>${nonStageVal} Non-Stage</b> + <b>${groupVal} Public</b>
+                            <i class="fas fa-layer-group text-primary"></i> ${lowSec === 'general' && (window.gGeneralMode||'integrated') === 'integrated' ? `<span style="color:#2563EB;">Integrated — shares Junior/Senior quota &bull; <b>${groupVal} Group items</b></span>` : `Limit: <b>${stageVal} Stage</b> + <b>${nonStageVal} Non-Stage</b> + <b>${groupVal} Group</b>`}
                         </div>
                         <button type="button" class="btn btn-sm btn-primary font-700" id="btn_save_quota_${safeSecId}" onclick="saveRuleChanges('${safeSecId}', '${escapeHtml(rawSec)}')" style="border-radius: 8px; padding: 7px 16px; white-space: nowrap; margin-left: auto;">
                             <i class="fas fa-save mr-1"></i> Save Changes
@@ -8604,6 +8845,24 @@ function renderRulesTable() {
     }
 }
 window.renderRulesTable = renderRulesTable;
+
+// ==============================================================================
+// GENERAL SECTION MODE: 'integrated' (shares Junior/Senior quota) | 'bonus' (separate allowance)
+// ==============================================================================
+window.setGeneralMode = function(mode) {
+    if (!['integrated', 'bonus'].includes(mode)) return;
+    window.gGeneralMode = mode;
+    try { localStorage.setItem('FEST_GENERAL_MODE', mode); } catch(_) {}
+    // Persist to Supabase communications for cross-client sync
+    if (typeof FestDB !== 'undefined' && FestDB.saveGeneralMode) {
+        FestDB.saveGeneralMode(mode);
+    }
+    // Re-render the rules table so mode selector and steppers update immediately
+    if (typeof renderRulesTable === 'function') renderRulesTable();
+    if (typeof showToast === 'function') {
+        showToast(`General Section Mode set to: ${mode === 'integrated' ? 'Integrated (Shared Quota)' : 'Bonus Quota (Separate Allowance)'}`, 'success');
+    }
+};
 
 // ==============================================================================
 // UNIVERSAL DYNAMIC FESTIVAL SECTION RECONCILIATION & AUTO-SYNC ENGINE
@@ -8841,9 +9100,7 @@ window.resolveActiveFestivalSection = resolveActiveFestivalSection;
 // ==============================================================================
 const DEFAULT_PROG_CATEGORIES = [
     { id: 'cat-stage', name: 'Stage', quota_type: 'stage_quota', points_attribution: 'both', icon: 'fa-microphone-alt', color: '#8B5CF6' },
-    { id: 'cat-nonstage', name: 'Non-Stage', quota_type: 'non_stage_quota', points_attribution: 'both', icon: 'fa-palette', color: '#F5761F' },
-    { id: 'cat-public', name: 'Public', quota_type: 'non_quota', points_attribution: 'team_only', icon: 'fa-users', color: '#3B82F6' },
-    { id: 'cat-special', name: 'Special', quota_type: 'non_quota', points_attribution: 'none', icon: 'fa-star', color: '#10B981' }
+    { id: 'cat-nonstage', name: 'Non-Stage', quota_type: 'non_stage_quota', points_attribution: 'both', icon: 'fa-palette', color: '#F5761F' }
 ];
 
 window.getProgramCategories = function() {
@@ -8851,7 +9108,10 @@ window.getProgramCategories = function() {
         const stored = localStorage.getItem('fest_prog_categories');
         if (stored) {
             const parsed = JSON.parse(stored);
-            if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+            if (Array.isArray(parsed) && parsed.length > 0) {
+                const cleaned = parsed.filter(c => c && (c.name || '').toLowerCase() !== 'public' && c.id !== 'cat-public');
+                if (cleaned.length > 0) return cleaned;
+            }
         }
     } catch (_) {}
     return DEFAULT_PROG_CATEGORIES;
@@ -9078,7 +9338,20 @@ window.deleteProgCategory = async function(catName) {
     if (inUseCount > 0) {
         msg += `\n\nNote: ${inUseCount} programme(s) currently use this type and will keep their data.`;
     }
-    if (!confirm(msg)) return;
+    let confirmed = false;
+    if (typeof window.showConfirmModal === 'function') {
+        confirmed = await window.showConfirmModal({
+            title: `Delete Category "${catName}"?`,
+            message: msg,
+            confirmText: "Delete Category",
+            cancelText: "Cancel",
+            type: "warning",
+            icon: "fa-trash-alt"
+        });
+    } else {
+        confirmed = confirm(msg);
+    }
+    if (!confirmed) return;
 
     cats = cats.filter(c => c.name.toLowerCase() !== catName.toLowerCase());
     window.saveProgramCategories(cats);
@@ -9156,37 +9429,36 @@ window.renderProgTypeDropdowns = function() {
     }
 };
 
-window.onProgTypeChange = function(mode) {
+window.onProgFormatOrTypeChange = function(mode) {
     const isEdit = (mode === 'edit');
+    const formatSelect = document.getElementById(isEdit ? 'editProgFormat' : 'newProgFormat');
     const typeSelect = document.getElementById(isEdit ? 'editProgType' : 'newProgType');
     const quotaSelect = document.getElementById(isEdit ? 'editProgQuotaType' : 'newProgQuotaType');
     const pointsSelect = document.getElementById(isEdit ? 'editProgPointsScope' : 'newProgPointsScope');
+    const partsInput = document.getElementById(isEdit ? 'editProgParticipants' : 'newProgParticipants');
 
-    if (!typeSelect || !quotaSelect || !pointsSelect) return;
+    const format = (formatSelect?.value || 'solo').trim().toLowerCase();
+    const selectedType = (typeSelect?.value || '').trim().toLowerCase();
+    const isStage = selectedType.includes('stage') && !selectedType.includes('non') && !selectedType.includes('off');
 
-    const selectedType = (typeSelect.value || '').trim().toLowerCase();
-    const cats = window.getProgramCategories();
-    const matchedCat = cats.find(c => c.name.toLowerCase() === selectedType);
-
-    if (matchedCat) {
-        quotaSelect.value = matchedCat.quota_type || 'non_quota';
-        pointsSelect.value = matchedCat.points_attribution || 'both';
+    if (format === 'group') {
+        if (quotaSelect) quotaSelect.value = 'non_quota';
+        if (pointsSelect) pointsSelect.value = 'team_only';
+        if (partsInput && parseInt(partsInput.value, 10) <= 1) partsInput.value = 2;
     } else {
-        if (selectedType.includes('stage') && !selectedType.includes('non')) {
-            quotaSelect.value = 'stage_quota';
-            pointsSelect.value = 'both';
-        } else if (selectedType.includes('non') || selectedType.includes('off')) {
-            quotaSelect.value = 'non_stage_quota';
-            pointsSelect.value = 'both';
-        } else if (selectedType.includes('public') || selectedType.includes('group')) {
-            quotaSelect.value = 'non_quota';
-            pointsSelect.value = 'team_only';
-        } else {
-            quotaSelect.value = 'non_quota';
-            pointsSelect.value = 'none';
-        }
+        if (quotaSelect) quotaSelect.value = isStage ? 'stage_quota' : 'non_stage_quota';
+        if (pointsSelect) pointsSelect.value = 'both';
+        if (partsInput && parseInt(partsInput.value, 10) > 2) partsInput.value = 1;
+    }
+
+    if (typeof CustomSelect !== 'undefined' && typeof CustomSelect.sync === 'function') {
+        if (formatSelect) CustomSelect.sync(formatSelect);
+        if (typeSelect) CustomSelect.sync(typeSelect);
+        if (quotaSelect) CustomSelect.sync(quotaSelect);
+        if (pointsSelect) CustomSelect.sync(pointsSelect);
     }
 };
+window.onProgTypeChange = window.onProgFormatOrTypeChange;
 
 
 window.stepQuota = function(safeSecId, type, delta) {
@@ -9230,9 +9502,14 @@ async function saveRuleChanges(safeSecId, origSection) {
     }
 
     try {
-        const stage = parseInt(document.getElementById(`rule_stage_${safeSecId}`)?.value, 10) || 2;
-        const nonStage = parseInt(document.getElementById(`rule_nonstage_${safeSecId}`)?.value, 10) || 3;
-        const groupItems = parseInt(document.getElementById(`rule_group_${safeSecId}`)?.value, 10) || 4;
+        const existingRule = (gRules || []).find(r => (r.section || '').toLowerCase() === origSec.toLowerCase());
+        const stageEl = document.getElementById(`rule_stage_${safeSecId}`);
+        const nonStageEl = document.getElementById(`rule_nonstage_${safeSecId}`);
+        const groupEl = document.getElementById(`rule_group_${safeSecId}`);
+
+        const stage = stageEl ? (parseInt(stageEl.value, 10) || 0) : (existingRule?.max_stage_items !== undefined ? existingRule.max_stage_items : 2);
+        const nonStage = nonStageEl ? (parseInt(nonStageEl.value, 10) || 0) : (existingRule?.max_non_stage_items !== undefined ? existingRule.max_non_stage_items : 3);
+        const groupItems = groupEl ? (parseInt(groupEl.value, 10) || 0) : (existingRule?.max_group_items !== undefined ? existingRule.max_group_items : 4);
 
         if (origSec.toLowerCase() !== newName.toLowerCase()) {
             // Check if target name already taken by another section
@@ -9326,7 +9603,19 @@ async function deleteSectionRule(section) {
     if (inUseProgs > 0 || inUseMems > 0) {
         confirmMsg += `\n\nNotice: ${inUseProgs} programme(s) and ${inUseMems} member(s) are currently under this section.`;
     }
-    const confirmed = confirm(confirmMsg);
+    let confirmed = false;
+    if (typeof window.showConfirmModal === 'function') {
+        confirmed = await window.showConfirmModal({
+            title: `Delete Section "${section}"?`,
+            message: confirmMsg,
+            confirmText: "Delete Section",
+            cancelText: "Cancel",
+            type: "warning",
+            icon: "fa-trash-alt"
+        });
+    } else {
+        confirmed = confirm(confirmMsg);
+    }
     if (!confirmed) return;
 
     try {
@@ -9441,28 +9730,50 @@ window.handleCreateNewSection = async function(event) {
 };
 
 window.renderAllDynamicSectionChips = function() {
-    // 1. Gather distinct sections from gRules, falling back to gMembers and gPrograms
+    // 1. Gather distinct sections from gRules, gPrograms, and gMembers
     const secSet = new Set();
-    (gRules || []).forEach(r => {
-        if (r.section && !r.section.toLowerCase().includes('public') && r.section.toLowerCase() !== 'general') {
-            secSet.add(r.section.trim());
+    const normalize = (sec) => {
+        if (!sec) return '';
+        if (typeof RulesEngine !== 'undefined' && RulesEngine.normalizeSection) {
+            return RulesEngine.normalizeSection(sec);
         }
+        const s = String(sec).trim().toLowerCase();
+        if (s.includes('sub-junior') || s.includes('sub junior')) return 'Sub Junior';
+        if (s.includes('prime') || s === 'senior' || s === 'sr') return 'Senior';
+        if (s.includes('core') || s === 'junior' || s === 'jr') return 'Junior';
+        if (s.includes('public') || s.includes('general') || s === 'gen' || s === 'open') return 'General';
+        return String(sec).trim();
+    };
+
+    (gRules || []).forEach(r => {
+        const s = normalize(r.section);
+        if (s) secSet.add(s);
     });
-    if (secSet.size === 0) {
-        (gMembers || []).forEach(m => {
-            const s = (m.section || m.category || '').trim();
-            if (s && !s.toLowerCase().includes('public') && s.toLowerCase() !== 'general') secSet.add(s);
-        });
-        (gPrograms || []).forEach(p => {
-            const s = (p.section || '').trim();
-            if (s && !s.toLowerCase().includes('public') && s.toLowerCase() !== 'general') secSet.add(s);
-        });
-    }
+    (gMembers || []).forEach(m => {
+        const s = normalize(m.section || m.category);
+        if (s) secSet.add(s);
+    });
+    (gPrograms || []).forEach(p => {
+        const s = normalize(p.section);
+        if (s) secSet.add(s);
+    });
+
     if (secSet.size === 0) {
         secSet.add('Junior');
         secSet.add('Senior');
+        secSet.add('General');
     }
-    const distinctSections = Array.from(secSet);
+
+    const priorityOrder = ['junior', 'senior', 'general'];
+    const distinctSections = Array.from(secSet).sort((a, b) => {
+        const idxA = priorityOrder.indexOf(a.toLowerCase());
+        const idxB = priorityOrder.indexOf(b.toLowerCase());
+        if (idxA !== -1 && idxB !== -1) return idxA - idxB;
+        if (idxA !== -1) return -1;
+        if (idxB !== -1) return 1;
+        return a.localeCompare(b);
+    });
+
     const allProgs = Array.isArray(gPrograms) ? gPrograms : [];
     const countAll = allProgs.length;
     const cats = typeof window.getProgramCategories === 'function' ? window.getProgramCategories() : [];
@@ -9470,7 +9781,6 @@ window.renderAllDynamicSectionChips = function() {
     // Ensure active filters remain valid against active sections
     const secLowerSet = new Set(distinctSections.map(s => s.toLowerCase()));
     secLowerSet.add('all');
-    secLowerSet.add('public');
 
     if (window.gDeskSectionFilter && !secLowerSet.has(window.gDeskSectionFilter.toLowerCase())) {
         window.gDeskSectionFilter = 'all';
@@ -9508,15 +9818,6 @@ window.renderAllDynamicSectionChips = function() {
                 </button>
             `;
         });
-
-        const countPublic = allProgs.filter(p => window.matchesProgSectionFilter(p, 'Public')).length;
-        deskChipsHtml += `<button type="button" class="chip chip-sm ${currentActive === 'public' ? 'selected' : ''}" data-section="Public" onclick="setDeskSectionFilter(this, 'Public')">Public <span class="desk-chip-badge">${countPublic}</span></button>`;
-        menuHtml += `
-            <button type="button" class="desk-section-menu-item ${currentActive === 'public' ? 'active' : ''}" data-section="Public" onclick="selectDeskSectionFromMenu('Public')">
-                <span>Public</span>
-                <span class="desk-section-menu-count">${countPublic}</span>
-            </button>
-        `;
 
         deskContainer.innerHTML = deskChipsHtml;
         if (dropdownMenu) dropdownMenu.innerHTML = menuHtml;
@@ -9563,8 +9864,6 @@ window.renderAllDynamicSectionChips = function() {
             const countSec = allProgs.filter(p => window.matchesProgSectionFilter(p, sec)).length;
             repoChipsHtml += `<button type="button" class="chip chip-sm ${isSel ? 'selected' : ''}" data-section="${escapeHtml(sec)}" onclick="setProgRepoSectionFilter(this, '${escapeHtml(sec)}')">${escapeHtml(shortLabel)} <span class="chip-count">${countSec}</span></button>`;
         });
-        const countPublic = allProgs.filter(p => window.matchesProgSectionFilter(p, 'Public')).length;
-        repoChipsHtml += `<button type="button" class="chip chip-sm ${currentActive === 'public' ? 'selected' : ''}" data-section="Public" onclick="setProgRepoSectionFilter(this, 'Public')">Public <span class="chip-count">${countPublic}</span></button>`;
         progRepoSecContainer.innerHTML = repoChipsHtml;
     }
 
@@ -9611,7 +9910,7 @@ window.renderAllDynamicSectionChips = function() {
     const newProgSec = document.getElementById('newProgSection');
     if (newProgSec) {
         const curVal = newProgSec.value;
-        newProgSec.innerHTML = distinctSections.map(sec => `<option value="${escapeHtml(sec)}">${escapeHtml(sec)}</option>`).join('') + `<option value="Public Zone">Public Zone</option>`;
+        newProgSec.innerHTML = distinctSections.map(sec => `<option value="${escapeHtml(sec)}">${escapeHtml(sec)}</option>`).join('');
         if (curVal) newProgSec.value = curVal;
     }
 
@@ -9619,7 +9918,7 @@ window.renderAllDynamicSectionChips = function() {
     const editProgSec = document.getElementById('editProgSection');
     if (editProgSec) {
         const curVal = editProgSec.value;
-        editProgSec.innerHTML = distinctSections.map(sec => `<option value="${escapeHtml(sec)}">${escapeHtml(sec)}</option>`).join('') + `<option value="Public Zone">Public Zone</option>`;
+        editProgSec.innerHTML = distinctSections.map(sec => `<option value="${escapeHtml(sec)}">${escapeHtml(sec)}</option>`).join('');
         if (curVal) editProgSec.value = curVal;
     }
 
@@ -9627,7 +9926,7 @@ window.renderAllDynamicSectionChips = function() {
     const schedSec = document.getElementById('schedProgSectionFilter');
     if (schedSec) {
         const curVal = schedSec.value || 'All';
-        schedSec.innerHTML = `<option value="All">All Sections</option>` + distinctSections.map(sec => `<option value="${escapeHtml(sec)}">${escapeHtml(sec)}</option>`).join('') + `<option value="Public Zone">Public Zone</option>`;
+        schedSec.innerHTML = `<option value="All">All Sections</option>` + distinctSections.map(sec => `<option value="${escapeHtml(sec)}">${escapeHtml(sec)}</option>`).join('');
         if (curVal) schedSec.value = curVal;
     }
 
@@ -9636,8 +9935,7 @@ window.renderAllDynamicSectionChips = function() {
     if (progRosterFilter) {
         const curVal = progRosterFilter.value || 'all';
         progRosterFilter.innerHTML = `<option value="all">All Sections (${distinctSections.map(s => s.replace(/\s+Zone$/i, '')).join(' & ')})</option>` +
-            distinctSections.map(sec => `<option value="${escapeHtml(sec)}">${escapeHtml(sec)} Only</option>`).join('') +
-            `<option value="Public Zone">Public Only</option>`;
+            distinctSections.map(sec => `<option value="${escapeHtml(sec)}">${escapeHtml(sec)} Only</option>`).join('');
         if (curVal) progRosterFilter.value = curVal;
     }
 
@@ -9646,8 +9944,7 @@ window.renderAllDynamicSectionChips = function() {
     if (memDirFilter) {
         const curVal = memDirFilter.value || 'all';
         memDirFilter.innerHTML = `<option value="all">All Sections (${distinctSections.map(s => s.replace(/\s+Zone$/i, '')).join(' & ')})</option>` +
-            distinctSections.map(sec => `<option value="${escapeHtml(sec)}">${escapeHtml(sec)} Only</option>`).join('') +
-            `<option value="Public Zone">Public Only</option>`;
+            distinctSections.map(sec => `<option value="${escapeHtml(sec)}">${escapeHtml(sec)} Only</option>`).join('');
         if (curVal) memDirFilter.value = curVal;
     }
 
@@ -9670,7 +9967,6 @@ window.renderAllDynamicSectionChips = function() {
             const shortLabel = sec.replace(/\s+Zone$/i, '');
             approvalChipsHtml += `<button type="button" class="chip chip-sm ${isSel ? 'selected' : ''}" data-section="${escapeHtml(sec)}" onclick="setApprovalSectionFilter(this, '${escapeHtml(sec)}')">${escapeHtml(shortLabel)}</button>`;
         });
-        approvalChipsHtml += `<button type="button" class="chip chip-sm ${currentActive === 'public' ? 'selected' : ''}" data-section="Public" onclick="setApprovalSectionFilter(this, 'Public')">Public</button>`;
         approvalSecContainer.innerHTML = approvalChipsHtml;
     }
 
@@ -10356,6 +10652,228 @@ window.handleFilterApprovals = function() {
     }
 };
 
+
+window.closeRosterTeamsPopover = function() {
+    const el = document.getElementById('rosterTeamsPopoverContainer');
+    if (el) el.remove();
+    if (window._rosterPopoverEscListener) {
+        document.removeEventListener('keydown', window._rosterPopoverEscListener);
+        window._rosterPopoverEscListener = null;
+    }
+};
+
+window.showRosterTeamsPopover = function(progId, event) {
+    if (event) {
+        event.stopPropagation();
+        event.preventDefault();
+    }
+    window.closeRosterTeamsPopover();
+
+    const progList = (typeof gPrograms !== 'undefined' && Array.isArray(gPrograms) && gPrograms.length > 0) ? gPrograms : (window.gPrograms || []);
+    const teamsList = (typeof gTeams !== 'undefined' && Array.isArray(gTeams) && gTeams.length > 0) ? gTeams : (window.gTeams || []);
+    const regsList = (typeof gRegistrations !== 'undefined' && Array.isArray(gRegistrations) && gRegistrations.length > 0) ? gRegistrations : (window.gRegistrations || []);
+    const membersList = (typeof gMembers !== 'undefined' && Array.isArray(gMembers) && gMembers.length > 0) ? gMembers : (window.gMembers || []);
+
+    const prog = progList.find(p => p.id === progId);
+    if (!prog) return;
+
+    const allTeams = teamsList.filter(t => t && t.id && !t.id.startsWith('dummy'));
+    const progRegs = regsList.filter(r => r.program_id === progId && r.status !== 'cancelled');
+
+    // Group registrations by team
+    const teamRegsMap = new Map();
+    progRegs.forEach(reg => {
+        const mem = membersList.find(m => m.id === reg.member_id) || {};
+        const tm = teamsList.find(t => t.id === mem.team_id || t.id === reg.team_id);
+        const teamId = tm ? tm.id : (reg.team_id || '_open');
+        if (!teamRegsMap.has(teamId)) {
+            teamRegsMap.set(teamId, {
+                team: tm,
+                teamName: tm ? tm.name : 'Independent / Open',
+                teamCode: tm ? (tm.code || tm.name.slice(0, 3).toUpperCase()) : 'IND',
+                candidates: []
+            });
+        }
+        teamRegsMap.get(teamId).candidates.push({ reg, mem });
+    });
+
+    // Partition into Applied & Pending
+    const appliedList = [];
+    const pendingList = [];
+
+    allTeams.forEach(tm => {
+        if (teamRegsMap.has(tm.id)) {
+            appliedList.push({
+                team: tm,
+                candidates: teamRegsMap.get(tm.id).candidates
+            });
+        } else {
+            pendingList.push({
+                team: tm
+            });
+        }
+    });
+
+    if (teamRegsMap.has('_open')) {
+        appliedList.push({
+            team: { id: '_open', name: 'Independent / Open', code: 'IND' },
+            candidates: teamRegsMap.get('_open').candidates
+        });
+    }
+
+    // Sort applied teams by lot_code if available, then by code/name
+    appliedList.sort((a, b) => {
+        const lotA = a.candidates[0]?.reg?.lot_code || '';
+        const lotB = b.candidates[0]?.reg?.lot_code || '';
+        if (lotA && lotB) return String(lotA).localeCompare(String(lotB), undefined, { numeric: true });
+        if (lotA) return -1;
+        if (lotB) return 1;
+        return (a.team.code || a.team.name).localeCompare(b.team.code || b.team.name);
+    });
+
+    // Sort pending teams by code/name
+    pendingList.sort((a, b) => (a.team.code || a.team.name).localeCompare(b.team.code || b.team.name));
+
+    const secClass = (typeof window.getSectionBadgeClass === 'function')
+        ? window.getSectionBadgeClass(prog.section)
+        : ((prog.section || '').toLowerCase().match(/prime|senior/) ? 'badge-violet' : ((prog.section || '').toLowerCase().match(/core|junior/) ? 'badge-amber' : 'badge-blue'));
+
+    // Applied Teams HTML
+    const appliedHtml = appliedList.map(item => {
+        const tm = item.team;
+        const color = (typeof getTeamColor === 'function' ? getTeamColor(tm.id) : null) || '#2563eb';
+        const candNames = item.candidates.map(c => {
+            const name = c.mem.name || 'Unknown Candidate';
+            const chest = c.mem.chest_number ? `#${c.mem.chest_number}` : '';
+            const lot = c.reg.lot_code ? `Lot ${c.reg.lot_code}` : '';
+            const extra = [chest, lot].filter(Boolean).join(' • ');
+            return extra ? `${escapeHtml(name)} <span class="font-mono text-dim">(${escapeHtml(extra)})</span>` : escapeHtml(name);
+        }).join(', ');
+
+        return `
+            <div class="roster-popover-team-row applied">
+                <div class="roster-popover-team-left">
+                    <span class="roster-popover-team-pill" style="background:${color};">${escapeHtml(tm.code || tm.name.slice(0,3))}</span>
+                    <div class="roster-popover-team-meta">
+                        <div class="roster-popover-team-title">${escapeHtml(tm.name)}</div>
+                        <div class="roster-popover-candidate-sub"><bdi dir="auto">${candNames}</bdi></div>
+                    </div>
+                </div>
+                <span class="badge badge-emerald fs-10 font-700" style="white-space:nowrap; flex-shrink:0;">
+                    <i class="fas fa-check-circle mr-1"></i> Applied
+                </span>
+            </div>
+        `;
+    }).join('');
+
+    // Pending Teams HTML
+    const pendingHtml = pendingList.map(item => {
+        const tm = item.team;
+        return `
+            <div class="roster-popover-team-row pending">
+                <div class="roster-popover-team-left">
+                    <span class="roster-popover-team-pill muted">${escapeHtml(tm.code || tm.name.slice(0,3))}</span>
+                    <div class="roster-popover-team-meta">
+                        <div class="roster-popover-team-title text-muted">${escapeHtml(tm.name)}</div>
+                        <div class="roster-popover-candidate-sub text-muted">No candidate enrolled yet</div>
+                    </div>
+                </div>
+                <span class="badge badge-neutral fs-10 font-600 text-muted" style="white-space:nowrap; flex-shrink:0;">
+                    <i class="fas fa-clock mr-1"></i> Pending
+                </span>
+            </div>
+        `;
+    }).join('');
+
+    const popoverHtml = `
+        <div id="rosterTeamsPopoverContainer" class="roster-teams-popover-backdrop" onclick="closeRosterTeamsPopover()">
+            <div class="roster-teams-popover-card" onclick="event.stopPropagation()">
+                <!-- Head -->
+                <div class="roster-popover-head">
+                    <div class="roster-popover-title-row">
+                        <span class="prog-code-pill font-mono font-700">${escapeHtml(prog.code || 'PROG')}</span>
+                        <h3 class="roster-popover-title"><bdi dir="auto">${escapeHtml(prog.name)}</bdi></h3>
+                        <span class="badge ${secClass} fs-11">${escapeHtml(prog.section || 'General')}</span>
+                    </div>
+                    <button type="button" class="roster-popover-close-btn" onclick="closeRosterTeamsPopover()" title="Close">&times;</button>
+                </div>
+
+                <!-- Stats Strip -->
+                <div class="roster-popover-stats-strip">
+                    <div class="roster-popover-stat applied">
+                        <i class="fas fa-check-circle"></i>
+                        <span><b>${appliedList.length}</b> Applied</span>
+                    </div>
+                    <div class="roster-popover-stat pending">
+                        <i class="fas fa-hourglass-half"></i>
+                        <span><b>${pendingList.length}</b> Pending</span>
+                    </div>
+                    <div class="roster-popover-stat total">
+                        <i class="fas fa-users-rectangle"></i>
+                        <span><b>${allTeams.length}</b> Teams</span>
+                    </div>
+                </div>
+
+                <!-- Scroll Body: Applied & Pending at the same place -->
+                <div class="roster-popover-scroll-body">
+                    <!-- Section 1: Applied Teams -->
+                    <div class="roster-popover-group">
+                        <div class="roster-popover-group-label text-emerald">
+                            <i class="fas fa-check-circle"></i>
+                            <span>Applied Teams (${appliedList.length})</span>
+                        </div>
+                        ${appliedList.length === 0 ? `
+                            <div class="roster-popover-empty text-muted" style="padding:10px; font-size:12px; background:rgba(0,0,0,0.02); border-radius:6px; text-align:center;">
+                                No teams have registered for this programme yet.
+                            </div>
+                        ` : `
+                            <div class="roster-popover-team-list">
+                                ${appliedHtml}
+                            </div>
+                        `}
+                    </div>
+
+                    <!-- Section 2: Pending Teams -->
+                    <div class="roster-popover-group">
+                        <div class="roster-popover-group-label text-amber">
+                            <i class="fas fa-clock"></i>
+                            <span>Pending Teams (${pendingList.length})</span>
+                        </div>
+                        ${pendingList.length === 0 ? `
+                            <div class="roster-popover-empty text-muted" style="padding:10px; font-size:12px; background:rgba(0,0,0,0.02); border-radius:6px; text-align:center;">
+                                All ${allTeams.length} teams have enrolled!
+                            </div>
+                        ` : `
+                            <div class="roster-popover-team-list">
+                                ${pendingHtml}
+                            </div>
+                        `}
+                    </div>
+                </div>
+
+                <!-- Footer -->
+                <div class="roster-popover-footer">
+                    <button type="button" class="btn btn-sm btn-secondary" onclick="closeRosterTeamsPopover()">
+                        Close
+                    </button>
+                    <button type="button" class="btn btn-sm btn-primary" onclick="closeRosterTeamsPopover(); openApprovalReviewModal('${prog.id}');">
+                        <i class="fas fa-users-cog mr-1"></i> Manage Roster
+                    </button>
+                </div>
+            </div>
+        </div>
+    `;
+
+    const wrap = document.createElement('div');
+    wrap.innerHTML = popoverHtml;
+    document.body.appendChild(wrap.firstElementChild);
+
+    window._rosterPopoverEscListener = (e) => {
+        if (e.key === 'Escape') window.closeRosterTeamsPopover();
+    };
+    document.addEventListener('keydown', window._rosterPopoverEscListener);
+};
+
 window.toggleRosterProgrammeDrawer = function(progId) {
     if (window.gRosterExpandedProgIds.has(progId)) {
         window.gRosterExpandedProgIds.delete(progId);
@@ -10795,11 +11313,30 @@ function renderApprovalsProgrammeView() {
                     ? `<span class="badge badge-blue font-700 fs-11"><i class="fas fa-users mr-1"></i> ${totalRegs}</span>`
                     : `<span class="badge badge-neutral fs-11 text-muted"><i class="fas fa-inbox mr-1"></i> Vacant</span>`;
 
-                const teamPills = Object.keys(item.teamMap).map(tid => {
-                    const tm = (gTeams || []).find(t => t.id === tid);
-                    const name = tm ? (tm.code || tm.name) : 'Indep';
-                    return `<span class="badge badge-neutral font-600 fs-10" title="${escapeHtml(tm ? tm.name : 'Team')}">${escapeHtml(name)}</span>`;
-                }).join(' ') || '<span class="text-muted fs-11">—</span>';
+                const teamIds = Object.keys(item.teamMap);
+                let teamPills = '';
+                if (teamIds.length === 0) {
+                    teamPills = `<span class="text-muted fs-11" onclick="showRosterTeamsPopover('${p.id}', event); event.stopPropagation();" style="cursor:pointer;" title="Click to view all 10 pending teams">—</span>`;
+                } else if (teamIds.length <= 2) {
+                    teamPills = teamIds.map(tid => {
+                        const tm = (gTeams || []).find(t => t.id === tid);
+                        const name = tm ? (tm.code || tm.name) : 'Indep';
+                        return `<span class="badge badge-neutral font-600 fs-10" onclick="showRosterTeamsPopover('${p.id}', event); event.stopPropagation();" style="cursor:pointer;" title="${escapeHtml(tm ? tm.name : 'Team')} · Click for applied & pending teams">${escapeHtml(name)}</span>`;
+                    }).join(' ');
+                } else {
+                    const visiblePills = teamIds.slice(0, 2).map(tid => {
+                        const tm = (gTeams || []).find(t => t.id === tid);
+                        const name = tm ? (tm.code || tm.name) : 'Indep';
+                        return `<span class="badge badge-neutral font-600 fs-10" onclick="showRosterTeamsPopover('${p.id}', event); event.stopPropagation();" style="cursor:pointer;" title="${escapeHtml(tm ? tm.name : 'Team')} · Click for applied & pending teams">${escapeHtml(name)}</span>`;
+                    }).join(' ');
+                    const remCount = teamIds.length - 2;
+                    const allTeamNames = teamIds.map(tid => {
+                        const tm = (gTeams || []).find(t => t.id === tid);
+                        return tm ? (tm.code || tm.name) : 'Indep';
+                    }).join(', ');
+                    const overflowPill = `<span class="badge font-700 fs-10 team-overflow-badge" onclick="showRosterTeamsPopover('${p.id}', event); event.stopPropagation();" title="All ${teamIds.length} teams: ${escapeHtml(allTeamNames)} (Click to view applied & pending teams)" style="cursor:pointer; background:#e0f2fe; color:#0284c7; border:1px solid #bae6fd; white-space:nowrap; padding: 2px 7px; border-radius: 9999px;">+${remCount}</span>`;
+                    teamPills = `${visiblePills} ${overflowPill}`;
+                }
 
                 // Inline Drawer HTML
                 let drawerRowHtml = '';
@@ -10821,8 +11358,8 @@ function renderApprovalsProgrammeView() {
                         // Group registrations by team
                         const teamGroupsMap = new Map();
                         item.regs.forEach(reg => {
-                            const mem = (gMembers || []).find(m => m.id === reg.member_id) || {};
-                            const tm = (gTeams || []).find(t => t.id === mem.team_id || t.id === reg.team_id);
+                            const mem = membersList.find(m => m.id === reg.member_id) || {};
+                            const tm = teamsList.find(t => t.id === mem.team_id || t.id === reg.team_id);
                             const teamId = tm ? tm.id : (reg.team_id || '_open');
                             if (!teamGroupsMap.has(teamId)) {
                                 teamGroupsMap.set(teamId, {
@@ -10967,9 +11504,9 @@ function renderApprovalsProgrammeView() {
                             </div>
                         </td>
                         <td style="text-align: center;">${enrolledBadge}</td>
-                        <td style="text-align: left;"><div class="flex items-c gap-1 flex-wrap">${teamPills}</div></td>
-                        <td style="text-align: right;">
-                            <div class="flex items-c justify-end gap-1">
+                        <td style="text-align: left; max-width: 140px; white-space: nowrap;"><div class="flex items-c gap-1" style="flex-wrap: nowrap; cursor: pointer;" onclick="showRosterTeamsPopover('${p.id}', event);">${teamPills}</div></td>
+                        <td style="text-align: right; white-space: nowrap; width: 170px; min-width: 165px;">
+                            <div class="flex items-c justify-end gap-1" style="white-space: nowrap; flex-shrink: 0;">
                                 ${totalRegs > 0 ? `
                                     <button class="btn btn-xs btn-outline" onclick="exportProgramCandidatesList('${p.id}', 'save')" title="Download candidate list PDF">
                                         <i class="fas fa-file-pdf"></i>
@@ -11362,7 +11899,7 @@ window.exportProgramCandidatesList = function(progId, action = 'save') {
 
             // Table Rows
             const tableRows = sortedRegs.map((reg, idx) => {
-                const mem = (gMembers || []).find(m => m.id === reg.member_id) || {};
+                const mem = membersList.find(m => m.id === reg.member_id) || {};
                 const tm = (gTeams || []).find(t => t.id === mem.team_id);
                 return [
                     idx + 1,
@@ -11429,7 +11966,7 @@ window.exportProgramCandidatesList = function(progId, action = 'save') {
     }
 
     const rowsHtml = sortedRegs.map((reg, idx) => {
-        const mem = (gMembers || []).find(m => m.id === reg.member_id) || {};
+        const mem = membersList.find(m => m.id === reg.member_id) || {};
         const tm = (gTeams || []).find(t => t.id === mem.team_id);
         return `
             <tr>
@@ -11538,7 +12075,7 @@ window.exportMasterCandidateRoster = function(action = 'save') {
                 if (progRegs.length === 0) return;
 
                 progRegs.forEach(reg => {
-                    const mem = (gMembers || []).find(m => m.id === reg.member_id) || {};
+                    const mem = membersList.find(m => m.id === reg.member_id) || {};
                     const tm = (gTeams || []).find(t => t.id === mem.team_id);
                     tableRows.push([
                         rowIdx++,
@@ -11588,7 +12125,7 @@ window.exportMasterCandidateRoster = function(action = 'save') {
     (gPrograms || []).forEach(prog => {
         const progRegs = regs.filter(r => r.program_id === prog.id);
         progRegs.forEach(reg => {
-            const mem = (gMembers || []).find(m => m.id === reg.member_id) || {};
+            const mem = membersList.find(m => m.id === reg.member_id) || {};
             const tm = (gTeams || []).find(t => t.id === mem.team_id);
             csv += `${idx++},"${prog.code || ''}","${(prog.name || '').replace(/"/g, '""')}","${reg.lot_code || ''}","${mem.chest_number || ''}","${(mem.name || '').replace(/"/g, '""')}","${(tm ? tm.name : '').replace(/"/g, '""')}","${mem.section || ''}","${reg.status || 'confirmed'}"\n`;
         });
@@ -11982,27 +12519,31 @@ function renderLotTable() {
 
     const isGroupProg = (typeof RulesEngine !== 'undefined' && RulesEngine.isGroup) ? RulesEngine.isGroup(prog) : false;
     if (isGroupProg) {
-        const teamMap = new Map();
+        const squadMap = new Map();
         deskRegs.forEach(r => {
             const mem = (gMembers || []).find(m => String(m.id) === String(r.member_id)) || {};
             const teamId = mem.team_id ? String(mem.team_id) : `solo_${r.id}`;
-            if (!teamMap.has(teamId)) teamMap.set(teamId, []);
-            teamMap.get(teamId).push(r);
+            const squadCode = String(r.squad_code || '1');
+            const key = `${teamId}__${squadCode}`;
+            if (!squadMap.has(key)) squadMap.set(key, []);
+            squadMap.get(key).push(r);
         });
 
         const groupRegs = [];
-        teamMap.forEach((teamRegs, teamId) => {
-            const firstReg = teamRegs[0];
-            const siblingMems = teamRegs.map(r => (gMembers || []).find(m => String(m.id) === String(r.member_id)) || {});
+        squadMap.forEach((squadRegs, key) => {
+            const firstReg = squadRegs[0];
+            const siblingMems = squadRegs.map(r => (gMembers || []).find(m => String(m.id) === String(r.member_id)) || {});
             const firstMem = siblingMems[0] || {};
             const firstTeam = (gTeams || []).find(t => String(t.id) === String(firstMem.team_id)) || {};
+            const squadCode = String(firstReg.squad_code || '1');
+            const maxSquads = prog?.max_squads || 1;
 
             firstReg._isGroupLot = true;
-            firstReg._siblingRegs = teamRegs;
+            firstReg._siblingRegs = squadRegs;
             firstReg._siblingMems = siblingMems;
             firstReg._combinedChestNos = siblingMems.map(m => m.chest_number).filter(Boolean).join(', ');
             firstReg._combinedNames = siblingMems.map(m => m.name).filter(Boolean).join(', ');
-            firstReg._teamName = firstTeam.name || 'Group Team';
+            firstReg._teamName = (firstTeam.name || 'Group Team') + (maxSquads > 1 || squadCode !== '1' ? ` (Squad ${squadCode})` : '');
             groupRegs.push(firstReg);
         });
         deskRegs = groupRegs;
@@ -12021,7 +12562,7 @@ function renderLotTable() {
 
     let html = '';
     deskRegs.forEach(reg => {
-        const mem = (gMembers || []).find(m => m.id === reg.member_id) || {};
+        const mem = membersList.find(m => m.id === reg.member_id) || {};
         const tm = (gTeams || []).find(t => t.id === mem.team_id) || {};
         const isCancelled = (reg.status === 'cancelled');
         const lockState = getRegistrationLotLockState(reg, prog);
@@ -12087,7 +12628,7 @@ window.handleCancelParticipant = async function(regId) {
     if (!regId) return;
     const reg = (gRegistrations || []).find(r => r.id === regId);
     if (!reg) return;
-    const mem = (gMembers || []).find(m => m.id === reg.member_id) || {};
+    const mem = membersList.find(m => m.id === reg.member_id) || {};
     const progId = reg.program_id;
 
     // Optimistic UI update
@@ -12127,7 +12668,7 @@ window.handleRestoreParticipant = async function(regId) {
     if (!regId) return;
     const reg = (gRegistrations || []).find(r => r.id === regId);
     if (!reg) return;
-    const mem = (gMembers || []).find(m => m.id === reg.member_id) || {};
+    const mem = membersList.find(m => m.id === reg.member_id) || {};
     const progId = reg.program_id;
 
     // Optimistic UI update
@@ -12274,37 +12815,39 @@ window.autoAssignLotsForProg = async function(progId) {
     const isGroupProg = (typeof RulesEngine !== 'undefined' && RulesEngine.isGroup) ? RulesEngine.isGroup(prog) : false;
 
     if (isGroupProg) {
-        // GROUP PROGRAMME: Assign 1 Lot Code per TEAM
+        // GROUP PROGRAMME: Assign 1 Lot Code per TEAM SQUAD
         const membersList = (window.gMembers && window.gMembers.length > 0) ? window.gMembers : (gMembers || []);
-        const teamMap = new Map(); // teamId -> Array of regs
+        const squadMap = new Map(); // squadKey: `${teamId}__${squadCode}` -> Array of regs
         regs.forEach(r => {
             const mem = membersList.find(m => String(m.id) === String(r.member_id));
             const teamId = mem ? (mem.team_id || 'no_team') : 'no_team';
-            if (!teamMap.has(teamId)) teamMap.set(teamId, []);
-            teamMap.get(teamId).push(r);
+            const squadCode = String(r.squad_code || '1');
+            const key = `${teamId}__${squadCode}`;
+            if (!squadMap.has(key)) squadMap.set(key, []);
+            squadMap.get(key).push(r);
         });
 
-        // Determine which teams are already locked/graded
-        const lockedTeamIds = new Set();
+        // Determine which squads are already locked/graded
+        const lockedSquadKeys = new Set();
         const reservedLots = new Set();
-        teamMap.forEach((teamRegs, teamId) => {
-            const gradedReg = teamRegs.find(r => isRegistrationGraded(r.id, progId) && r.lot_code && r.lot_code.trim());
+        squadMap.forEach((squadRegs, key) => {
+            const gradedReg = squadRegs.find(r => isRegistrationGraded(r.id, progId) && r.lot_code && r.lot_code.trim());
             if (gradedReg) {
-                lockedTeamIds.add(teamId);
+                lockedSquadKeys.add(key);
                 reservedLots.add(gradedReg.lot_code.trim().toUpperCase());
             }
         });
 
-        const assignableTeamIds = Array.from(teamMap.keys()).filter(tId => !lockedTeamIds.has(tId));
-        if (assignableTeamIds.length === 0) {
-            showToast("All teams in this group event already have locked lot codes.", "info");
+        const assignableSquadKeys = Array.from(squadMap.keys()).filter(key => !lockedSquadKeys.has(key));
+        if (assignableSquadKeys.length === 0) {
+            showToast("All squads in this group event already have locked lot codes.", "info");
             return;
         }
 
-        // Generate available lot letters for assignable teams
+        // Generate available lot letters for assignable squads
         const availableLotLetters = [];
         let letterIdx = 0;
-        while (availableLotLetters.length < assignableTeamIds.length) {
+        while (availableLotLetters.length < assignableSquadKeys.length) {
             const letter = getLotLetter(letterIdx);
             if (!reservedLots.has(letter)) {
                 availableLotLetters.push(letter);
@@ -12328,10 +12871,10 @@ window.autoAssignLotsForProg = async function(progId) {
         }
 
         const updates = [];
-        assignableTeamIds.forEach((teamId, idx) => {
+        assignableSquadKeys.forEach((key, idx) => {
             const code = availableLotLetters[idx];
-            const teamRegs = teamMap.get(teamId) || [];
-            teamRegs.forEach(r => {
+            const squadRegs = squadMap.get(key) || [];
+            squadRegs.forEach(r => {
                 updates.push({ id: r.id, lot_code: code });
                 r.lot_code = code;
             });
@@ -12340,7 +12883,7 @@ window.autoAssignLotsForProg = async function(progId) {
         try {
             await FestDB.bulkUpdateLotCodes(updates);
             FestDB.broadcastRealtime('LOTS_AUTO_ASSIGNED', { programId: progId, count: updates.length });
-            showToast(`Randomly assigned 1 lot code per team across ${assignableTeamIds.length} teams (${updates.length} participants) successfully!`, "success");
+            showToast(`Randomly assigned 1 lot code per squad across ${assignableSquadKeys.length} squads (${updates.length} participants) successfully!`, "success");
             if (window.gDeskExpandedProgId === progId) {
                 renderInlineLotTable(prog);
             }
@@ -12512,7 +13055,7 @@ window.openAdminCriteriaModal = function(regId) {
     const prog = (gPrograms || []).find(p => p.id === reg.program_id);
     if (!prog) return showToast("Programme not found", "error");
 
-    const mem = (gMembers || []).find(m => m.id === reg.member_id) || {};
+    const mem = membersList.find(m => m.id === reg.member_id) || {};
     const tm = (gTeams || []).find(t => t.id === mem.team_id) || { name: 'Independent / Unassigned' };
 
     const mode = RulesEngine.getActiveScoringMode();
@@ -19943,18 +20486,43 @@ window.handleSaveScheduleBreak = async function(e) {
         showToast(`Added break '${name}'!`, 'success');
         await refreshAllData();
         window.renderScheduleOverview();
+        if (typeof window.renderTimelineGrid === 'function') {
+            window.renderTimelineGrid();
+        }
+        if (typeof window.recalculateAndRenderCascade === 'function') {
+            window.recalculateAndRenderCascade();
+        }
     } catch (err) {
         showToast("Failed to save schedule break: " + err.message, "error");
     }
 };
 
 window.handleDeleteScheduleBreak = async function(breakId) {
-    if (!confirm("Are you sure you want to delete this break?")) return;
+    let confirmed = false;
+    if (typeof window.showConfirmModal === 'function') {
+        confirmed = await window.showConfirmModal({
+            title: "Delete Break Slot?",
+            message: "Are you sure you want to delete this scheduled break slot from the timeline?",
+            confirmText: "Delete Break",
+            cancelText: "Keep Break",
+            type: "warning",
+            icon: "fa-trash-alt"
+        });
+    } else {
+        confirmed = confirm("Are you sure you want to delete this break?");
+    }
+    if (!confirmed) return;
     try {
         await FestDB.deleteBreak(breakId);
         showToast("Schedule break deleted", "info");
         await refreshAllData();
         window.renderScheduleOverview();
+        if (typeof window.renderTimelineGrid === 'function') {
+            window.renderTimelineGrid();
+        }
+        if (typeof window.recalculateAndRenderCascade === 'function') {
+            window.recalculateAndRenderCascade();
+        }
     } catch (err) {
         showToast("Error deleting break: " + err.message, "error");
     }
@@ -19970,9 +20538,29 @@ window.handlePrintSchedulePdf = function(filterType = 'All', filterVenue = null,
         return showToast("PDF Engine schedule module not available", "error");
     }
     try {
+        // Merge database breaks and Master Festival Timing breaks
+        const allBreaks = (gBreaks || []).slice();
+        if (typeof window.getMasterFestivalTiming === 'function') {
+            const masterTiming = window.getMasterFestivalTiming();
+            (masterTiming.dayConfigs || []).forEach(dc => {
+                (dc.breaks || []).forEach(b => {
+                    if (!allBreaks.some(eb => eb.schedule_date === dc.date && eb.start_time === b.startTime && eb.end_time === b.endTime)) {
+                        allBreaks.push({
+                            id: b.id,
+                            name: (b.name || '').trim() || 'Intermission / Break',
+                            schedule_date: dc.date,
+                            venue: '',
+                            start_time: b.startTime,
+                            end_time: b.endTime
+                        });
+                    }
+                });
+            });
+        }
+
         PdfEngine.generateSchedulePdf({
             programs: gPrograms || [],
-            breaks: gBreaks || [],
+            breaks: allBreaks,
             registrations: gRegistrations || [],
             filterType: filterType,
             filterVenue: filterVenue,
@@ -20119,10 +20707,31 @@ window.renderSchedulePlannerView = function() {
         populateVenueSelect('schedTabFilterVenue', '', 'All Venues');
     }
 
+    const masterTiming = (typeof window.getMasterFestivalTiming === 'function') 
+        ? window.getMasterFestivalTiming() 
+        : null;
+    const masterDays = (masterTiming && Array.isArray(masterTiming.days) && masterTiming.days.length > 0)
+        ? masterTiming.days
+        : [new Date().toISOString().split('T')[0]];
+
     const dateInput = document.getElementById('schedTabDate');
-    if (dateInput && !dateInput.value) {
-        const existingDate = (gPrograms || []).find(p => p.schedule_date)?.schedule_date;
-        dateInput.value = existingDate || new Date().toISOString().split('T')[0];
+    if (dateInput) {
+        const curVal = dateInput.value;
+        let selHtml = '';
+        masterDays.forEach((d, idx) => {
+            selHtml += `<option value="${escapeHtml(d)}">Day ${idx + 1} (${escapeHtml(d)})</option>`;
+        });
+        dateInput.innerHTML = selHtml;
+        if (masterDays.includes(curVal)) {
+            dateInput.value = curVal;
+        } else {
+            dateInput.value = masterDays[0];
+        }
+    }
+
+    const startTimeInput = document.getElementById('schedTabStartTime');
+    if (startTimeInput && !startTimeInput.value && masterTiming?.startTime) {
+        startTimeInput.value = masterTiming.startTime;
     }
 
     // Populate Section Dropdown options
@@ -20140,20 +20749,16 @@ window.renderSchedulePlannerView = function() {
         sectionSelect.value = gSchedProgSectionFilter || 'All';
     }
 
-    // Populate Quick Date Pills
+    // Populate Quick Date Pills (EXCLUSIVELY FROM MASTER FESTIVAL DAYS - Single Source of Truth)
     const quickDatesContainer = document.getElementById('schedTabQuickDates');
     if (quickDatesContainer) {
-        const currentDate = dateInput?.value;
-        const uniqueDates = Array.from(new Set(
-            (gPrograms || []).filter(p => p.schedule_date).map(p => p.schedule_date)
-        )).sort();
-
+        const selectedDate = dateInput ? dateInput.value : masterDays[0];
         let pillsHtml = '';
-        uniqueDates.forEach((d, idx) => {
-            const isActive = d === currentDate ? 'active' : '';
+        masterDays.forEach((d, idx) => {
+            const isActive = (d === selectedDate) ? 'active' : '';
             pillsHtml += `
-                <button type="button" class="day-quick-chip ${isActive}" onclick="document.getElementById('schedTabDate').value='${d}'; window.onSchedTabDateChange();">
-                    <i class="far fa-calendar-alt"></i> Day ${idx + 1} (${d})
+                <button type="button" class="day-quick-chip ${isActive}" data-date="${escapeHtml(d)}" onclick="document.getElementById('schedTabDate').value='${escapeHtml(d)}'; if (typeof window.onSchedTabDateChange === 'function') window.onSchedTabDateChange();">
+                    <i class="far fa-calendar-alt mr-1"></i> Day ${idx + 1} (${escapeHtml(d)})
                 </button>
             `;
         });
@@ -20350,6 +20955,18 @@ window.onSchedTabProgSelectChange = function() {
 };
 
 window.onSchedTabDateChange = function() {
+    const curDate = document.getElementById('schedTabDate')?.value;
+    if (curDate) {
+        document.querySelectorAll('#schedTabQuickDates .day-quick-chip').forEach(chip => {
+            const dateAttr = chip.getAttribute('data-date');
+            const text = chip.textContent || '';
+            if (dateAttr === curDate || text.includes(curDate)) {
+                chip.classList.add('active');
+            } else {
+                chip.classList.remove('active');
+            }
+        });
+    }
     window.autoSuggestNextStageSlot();
     window.checkSchedTabConflict();
 };
@@ -20392,7 +21009,8 @@ window.autoSuggestNextStageSlot = function() {
         const nextSlot = maxEndMins + gap;
         timeInput.value = window.formatMinutesTo24H(nextSlot);
     } else if (!timeInput.value) {
-        timeInput.value = '09:00';
+        const masterTiming = (typeof window.getMasterFestivalTiming === 'function') ? window.getMasterFestivalTiming() : null;
+        timeInput.value = masterTiming?.startTime || '09:00';
     }
 };
 
@@ -20575,6 +21193,44 @@ window.resetSchedTabForm = function() {
 window.handleSaveSchedTabSlot = async function(e) {
     e.preventDefault();
 
+    // Mode B: Break Slot Preset
+    if (window.gManualSlotType === 'break') {
+        const breakName = (document.getElementById('schedTabBreakName')?.value || '').trim();
+        const dateStr = document.getElementById('schedTabDate')?.value;
+        const venue = document.getElementById('schedTabVenue')?.value || null;
+        const startTimeStr = document.getElementById('schedTabStartTime')?.value;
+        const durationMins = parseInt(document.getElementById('schedTabDuration')?.value, 10) || 30;
+
+        if (!dateStr || !startTimeStr) {
+            return showToast("Please select Date and Start Time for the break slot", "error");
+        }
+
+        const startMins = (typeof window.timeToMinutes === 'function') ? window.timeToMinutes(startTimeStr) : 540;
+        const endMins = startMins + durationMins;
+        const endTimeStr = (typeof window.formatMinutesTo24H === 'function') ? window.formatMinutesTo24H(endMins) : '14:00';
+
+        try {
+            await FestDB.createBreak({
+                name: breakName,
+                schedule_date: dateStr,
+                venue: venue,
+                start_time: startTimeStr,
+                end_time: endTimeStr
+            });
+            showToast(breakName ? "Saved break '" + breakName + "'!" : "Saved break slot!", "success");
+            await refreshAllData();
+            if (typeof window.renderScheduleOverview === 'function') window.renderScheduleOverview();
+            if (typeof window.renderTimelineGrid === 'function') window.renderTimelineGrid();
+            if (typeof window.renderTimelineUnscheduledSidebar === 'function') window.renderTimelineUnscheduledSidebar();
+            const breakNameInp = document.getElementById('schedTabBreakName');
+            if (breakNameInp) breakNameInp.value = '';
+            return;
+        } catch (err) {
+            return showToast("Failed to save schedule break: " + err.message, "error");
+        }
+    }
+
+    // Mode A: Programme Slot
     const progId = document.getElementById('schedTabProgSelect')?.value;
     const dateStr = document.getElementById('schedTabDate')?.value;
     const venue = document.getElementById('schedTabVenue')?.value;

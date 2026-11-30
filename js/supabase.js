@@ -41,8 +41,8 @@ function buildMadrasaStarterDataset() {
             id: 'current', 
             fest_name: 'Art Alive 2026 - Madrasa Section', 
             submissions_open: true,
-            scoring_mode: 'scale_100',
-            team_points_scope: 'all_graded',
+            scoring_mode: 'arts_alive_composite',
+            team_points_scope: 'top3_only',
             blind_judging_mode: false,
             default_tie_policy: 'manual'
         },
@@ -80,8 +80,8 @@ function buildComprehensiveScenarioDataset() {
             id: 'current', 
             fest_name: 'Art Alive 2026', 
             submissions_open: true,
-            scoring_mode: 'scale_100',
-            team_points_scope: 'all_graded',
+            scoring_mode: 'arts_alive_composite',
+            team_points_scope: 'top3_only',
             blind_judging_mode: false,
             default_tie_policy: 'manual'
         },
@@ -524,7 +524,7 @@ function getMockDb() {
                     const t = (p.type || '').toLowerCase();
                     const n = (p.name || '').toLowerCase();
                     const s = (p.section || '').toLowerCase();
-                    if (p.is_group === true || p.isGroup === true || t === 'group' || n.includes('group') || s.includes('public') || s === 'general') {
+                    if (p.is_group === true || p.isGroup === true || t === 'group' || n.includes('group') || s.includes('public')) {
                         p.type = 'Public';
                         p.section = 'Public Zone';
                         p.is_group = true;
@@ -612,24 +612,8 @@ const DEFAULT_TEAMS = [
 ];
 
 async function ensureDefaultTeams() {
-    try {
-        const existing = await FestDB.getTeams();
-        for (const def of DEFAULT_TEAMS) {
-            const found = existing.find(t => 
-                (t.code && t.code.trim().toUpperCase() === def.code) ||
-                (t.leader_access_code && t.leader_access_code.trim().toUpperCase() === def.leader_access_code.toUpperCase())
-            );
-            if (!found) {
-                try {
-                    await FestDB.createTeam(def.name, def.code, def.leader_access_code);
-                } catch (createErr) {
-                    console.warn(`Could not create default team ${def.code}:`, createErr?.message || createErr);
-                }
-            }
-        }
-    } catch (err) {
-        console.warn('Could not ensure default teams:', err);
-    }
+    // Disabled: Do not auto-inject dummy Team A / Team B into active festival
+    return;
 }
 
 // ------------------------------------------------------------------------------
@@ -815,7 +799,7 @@ const SUPABASE_PROGRAM_COLUMNS = new Set([
     'max_team_entries', 'competition_method', 'judging_criteria', 'criteria_snapshot',
     'topics', 'special_rules', 'status', 'locked', 'active_code', 'timer_state',
     'judge_names', 'schedule_time', 'schedule_date', 'tie_resolution', 'is_published',
-    'published_at', 'is_free_item', 'created_at', 'updated_at'
+    'published_at', 'is_free_item', 'max_squads', 'created_at', 'updated_at'
 ]);
 
 function sanitizeProgramPayloadForSupabase(prog) {
@@ -832,6 +816,14 @@ function sanitizeProgramPayloadForSupabase(prog) {
 const FestDB = {
     isMock: !supabaseClient,
     _supabaseCommsTableMissing: false,
+
+    getLocalSnapshot() {
+        try {
+            return getMockDb();
+        } catch (_) {
+            return null;
+        }
+    },
 
     getRealtimeStatus() {
         if (typeof navigator !== 'undefined' && typeof navigator.onLine === 'boolean' && !navigator.onLine) {
@@ -1194,6 +1186,21 @@ const FestDB = {
 
         this.broadcastRealtime('TEAMS_ORDER_CHANGED', { order: orderedTeamIds });
         window.dispatchEvent(new CustomEvent('fest-teams-order-changed', { detail: { order: orderedTeamIds } }));
+    },
+
+        async deleteTeam(teamId) {
+        if (supabaseClient) {
+            const { error } = await supabaseClient
+                .from('teams')
+                .delete()
+                .eq('id', teamId);
+            if (error) throw error;
+            return true;
+        }
+        const db = getMockDb();
+        db.teams = (db.teams || []).filter(t => t.id !== teamId);
+        saveMockDb(db);
+        return true;
     },
 
     async createTeam(name, code, leaderAccessCode) {
@@ -1820,14 +1827,18 @@ const FestDB = {
         const sentSet = this.getSentToAnnounceProgramIds();
         const durMap = this.getDurationMinutesMap();
         let keysMap = this.getAssignedJudgeKeysMap();
+        let quotaMap = this.getQuotaTypesMap();
+        let ptsMap = this.getPointsAttributionMap();
+        let fmtMap = this.getFormatMap();
+        let maxSquadsMap = this.getMaxSquadsMap();
 
-        // Cross-client cloud sync: fetch persistent tie resolutions & assigned judge keys from Supabase communications table
+        // Cross-client cloud sync: fetch persistent tie resolutions, assigned judge keys, quota types, points attribution & formats from Supabase communications table
         if (supabaseClient && !this._supabaseCommsTableMissing) {
             try {
                 const { data: commsData } = await supabaseClient
                     .from('communications')
                     .select('id, message')
-                    .in('id', ['sys_tie_resolutions', 'sys_assigned_judge_keys']);
+                    .in('id', ['sys_tie_resolutions', 'sys_assigned_judge_keys', 'sys_program_quota_types', 'sys_program_points_attribution', 'sys_program_formats', 'sys_program_max_squads', 'sys_general_mode']);
                 if (commsData && commsData.length > 0) {
                     commsData.forEach(row => {
                         if (row.id === 'sys_tie_resolutions' && row.message) {
@@ -1844,6 +1855,46 @@ const FestDB = {
                                 if (remoteKeys && typeof remoteKeys === 'object') {
                                     keysMap = { ...keysMap, ...remoteKeys };
                                     this.saveAssignedJudgeKeysMap(keysMap, false);
+                                }
+                            } catch (_) {}
+                        } else if (row.id === 'sys_program_quota_types' && row.message) {
+                            try {
+                                const remoteQuota = typeof row.message === 'string' ? JSON.parse(row.message) : row.message;
+                                if (remoteQuota && typeof remoteQuota === 'object') {
+                                    quotaMap = { ...quotaMap, ...remoteQuota };
+                                    this.saveQuotaTypesMap(quotaMap);
+                                }
+                            } catch (_) {}
+                        } else if (row.id === 'sys_program_points_attribution' && row.message) {
+                            try {
+                                const remotePts = typeof row.message === 'string' ? JSON.parse(row.message) : row.message;
+                                if (remotePts && typeof remotePts === 'object') {
+                                    ptsMap = { ...ptsMap, ...remotePts };
+                                    this.savePointsAttributionMap(ptsMap);
+                                }
+                            } catch (_) {}
+                        } else if (row.id === 'sys_program_formats' && row.message) {
+                            try {
+                                const remoteFmt = typeof row.message === 'string' ? JSON.parse(row.message) : row.message;
+                                if (remoteFmt && typeof remoteFmt === 'object') {
+                                    fmtMap = { ...fmtMap, ...remoteFmt };
+                                    this.saveFormatMap(fmtMap);
+                                }
+                            } catch (_) {}
+                        } else if (row.id === 'sys_program_max_squads' && row.message) {
+                            try {
+                                const remoteSquads = typeof row.message === 'string' ? JSON.parse(row.message) : row.message;
+                                if (remoteSquads && typeof remoteSquads === 'object') {
+                                    maxSquadsMap = { ...maxSquadsMap, ...remoteSquads };
+                                    this.saveMaxSquadsMap(maxSquadsMap);
+                                }
+                            } catch (_) {}
+                        } else if (row.id === 'sys_general_mode' && row.message) {
+                            try {
+                                const mode = String(row.message).trim();
+                                if (['integrated', 'bonus'].includes(mode)) {
+                                    localStorage.setItem('FEST_GENERAL_MODE', mode);
+                                    window.gGeneralMode = mode;
                                 }
                             } catch (_) {}
                         }
@@ -1933,14 +1984,89 @@ const FestDB = {
                 p.assigned_judge_keys = defaultKeys;
             }
             // Enrich derived runtime attributes for universal rules engine
+            const codeUpper = (p.code || '').trim().toUpperCase();
+            const isDesignatedGroup = ['G23', 'G17', 'G09', 'J12', 'J08', 'J07', 'S11'].includes(codeUpper);
+
+            // 1. Explicit user/cloud overrides take highest precedence
+            const explicitFormat = fmtMap[p.id] || (p.code && fmtMap[p.code]);
+            const explicitQuota = quotaMap[p.id] || (p.code && quotaMap[p.code]);
+            const explicitPts = ptsMap[p.id] || (p.code && ptsMap[p.code]);
+            if (explicitFormat) {
+                p.format = explicitFormat;
+            }
+            if (explicitQuota) {
+                p.quota_type = explicitQuota;
+            }
+            if (explicitPts) {
+                p.points_attribution = explicitPts;
+            }
+
+            // 2. Default overrides for designated collaborative group items
+            if (isDesignatedGroup) {
+                if (!p.format) p.format = 'group';
+                if (!p.points_attribution) p.points_attribution = 'team_only';
+                if (!p.quota_type) p.quota_type = 'non_quota';
+            }
+
+            // 3. Sync from DB is_free_item flag
+            if (p.is_free_item === true && !p.quota_type) {
+                p.quota_type = 'non_quota';
+            }
+
             const pTypeLower = (p.type || '').trim().toLowerCase();
-            p.is_stage = (pTypeLower.includes('stage') && !pTypeLower.includes('non') && !pTypeLower.includes('off'));
-            p.is_group = (pTypeLower.includes('public') || pTypeLower.includes('group') || (p.name || '').toLowerCase().includes('group'));
+            const pNameLower = (p.name || '').trim().toLowerCase();
+            const parts = parseInt(p.participants || p.max_team_entries || '1', 10);
+            const isSpeech = pNameLower.includes('speech') || pNameLower.includes('elocution') || pNameLower.includes('debate') || pNameLower.includes('prasangam') || pNameLower.includes('prabhashanam');
+
+            if (isSpeech && parts <= 1) {
+                p.format = 'solo';
+                p.is_group = false;
+                p.is_stage = true;
+                if (!p.quota_type || p.quota_type === 'non_quota') {
+                    p.quota_type = 'stage_quota';
+                }
+            } else {
+                p.is_group = (p.format === 'group' || p.is_group === true || p.isGroup === true || isDesignatedGroup || parts >= 3 || (parts === 2 && (p.points_attribution === 'team_only' || p.quota_type === 'non_quota')) || pTypeLower.includes('public') || pTypeLower.includes('group') || pNameLower.includes('group'));
+            }
+
+            if (!p.format) {
+                p.format = p.is_group ? 'group' : 'solo';
+            }
+            p.is_stage = (!p.is_group && (pTypeLower.includes('stage') || isSpeech || (!pTypeLower.includes('non') && !pTypeLower.includes('off') && !pTypeLower.includes('written') && !pTypeLower.includes('exam'))));
             if (!p.quota_type) {
-                p.quota_type = p.is_stage ? 'stage_quota' : (pTypeLower.includes('non') ? 'non_stage_quota' : 'non_quota');
+                if (p.is_group) {
+                    p.quota_type = 'non_quota';
+                } else if (p.is_stage) {
+                    p.quota_type = 'stage_quota';
+                } else if (pTypeLower.includes('non') || pTypeLower.includes('off')) {
+                    p.quota_type = 'non_stage_quota';
+                } else {
+                    p.quota_type = 'non_quota';
+                }
+            }
+            if (isSpeech && parts <= 1 && p.quota_type === 'non_quota' && !p.is_free_item) {
+                p.quota_type = 'stage_quota';
             }
             if (!p.points_attribution) {
                 p.points_attribution = (p.is_group || pTypeLower.includes('public')) ? 'team_only' : (pTypeLower.includes('special') ? 'none' : 'both');
+            }
+
+            // Layer B Crash-Proof Multi-Squad Resolution
+            let pSquads = parseInt(p.max_squads, 10);
+            if (!pSquads || isNaN(pSquads)) {
+                const srMatch = (p.special_rules || '').match(/\[squads:(\d+)\]/i);
+                if (srMatch && srMatch[1]) {
+                    pSquads = parseInt(srMatch[1], 10);
+                } else if (maxSquadsMap[p.id]) {
+                    pSquads = parseInt(maxSquadsMap[p.id], 10);
+                } else if (p.code && maxSquadsMap[p.code]) {
+                    pSquads = parseInt(maxSquadsMap[p.code], 10);
+                }
+            }
+            p.max_squads = (pSquads && pSquads > 0) ? pSquads : 1;
+            if (p.max_squads > 1) {
+                maxSquadsMap[p.id] = p.max_squads;
+                if (p.code) maxSquadsMap[p.code] = p.max_squads;
             }
         });
         this.savePublishedProgramIds(pubSet);
@@ -1949,7 +2075,95 @@ const FestDB = {
         this.saveRequiresLotMap(lotMap);
         this.saveDurationMinutesMap(durMap);
         this.saveAssignedJudgeKeysMap(keysMap, false);
+        this.saveFormatMap(fmtMap);
+        this.saveQuotaTypesMap(quotaMap);
+        this.savePointsAttributionMap(ptsMap);
+        this.saveMaxSquadsMap(maxSquadsMap);
         return this.sortPrograms(progs);
+    },
+
+    getFormatMap() {
+        try {
+            return JSON.parse(localStorage.getItem('FEST_PROGRAM_FORMATS') || '{}');
+        } catch (_) {
+            return {};
+        }
+    },
+    saveFormatMap(map) {
+        try {
+            localStorage.setItem('FEST_PROGRAM_FORMATS', JSON.stringify(map || {}));
+        } catch (_) {}
+    },
+
+    getQuotaTypesMap() {
+        try {
+            return JSON.parse(localStorage.getItem('FEST_PROGRAM_QUOTA_TYPES') || '{}');
+        } catch (_) {
+            return {};
+        }
+    },
+    saveQuotaTypesMap(map) {
+        try {
+            localStorage.setItem('FEST_PROGRAM_QUOTA_TYPES', JSON.stringify(map || {}));
+        } catch (_) {}
+    },
+    getPointsAttributionMap() {
+        try {
+            return JSON.parse(localStorage.getItem('FEST_PROGRAM_POINTS_ATTRIBUTION') || '{}');
+        } catch (_) {
+            return {};
+        }
+    },
+    savePointsAttributionMap(map) {
+        try {
+            localStorage.setItem('FEST_PROGRAM_POINTS_ATTRIBUTION', JSON.stringify(map || {}));
+        } catch (_) {}
+    },
+    getMaxSquadsMap() {
+        try {
+            return JSON.parse(localStorage.getItem('FEST_MAX_SQUADS_MAP') || '{}');
+        } catch (_) {
+            return {};
+        }
+    },
+    saveMaxSquadsMap(map) {
+        try {
+            localStorage.setItem('FEST_MAX_SQUADS_MAP', JSON.stringify(map || {}));
+        } catch (_) {}
+    },
+    getSquadsMap() {
+        try {
+            return JSON.parse(localStorage.getItem('FEST_SQUADS_MAP') || '{}');
+        } catch (_) {
+            return {};
+        }
+    },
+    saveSquadsMap(map) {
+        try {
+            localStorage.setItem('FEST_SQUADS_MAP', JSON.stringify(map || {}));
+        } catch (_) {}
+    },
+
+    // ── General Section Mode: 'integrated' | 'bonus'
+    getGeneralMode() {
+        try { return localStorage.getItem('FEST_GENERAL_MODE') || 'integrated'; } catch(_) { return 'integrated'; }
+    },
+    saveGeneralMode(mode) {
+        if (!['integrated', 'bonus'].includes(mode)) return;
+        try { localStorage.setItem('FEST_GENERAL_MODE', mode); } catch(_) {}
+        window.gGeneralMode = mode;
+        // Push to Supabase communications for cross-device sync
+        if (supabaseClient) {
+            supabaseClient.from('communications').upsert({
+                id: 'sys_general_mode',
+                title: 'General Section Mode',
+                message: mode,
+                priority: 'normal',
+                type: 'notification'
+            }, { onConflict: 'id' }).then(({ error }) => {
+                if (error) console.warn('[FestDB] saveGeneralMode sync error:', error.message);
+            });
+        }
     },
 
     getDurationMinutesMap() {
@@ -1966,18 +2180,109 @@ const FestDB = {
     },
 
     async createProgram(prog) {
+        const customSquads = parseInt(prog.max_squads, 10) || 1;
+        if (customSquads > 1) {
+            let sr = prog.special_rules || '';
+            if (!sr.includes('[squads:')) {
+                prog.special_rules = sr ? `${sr} [squads:${customSquads}]` : `[squads:${customSquads}]`;
+            } else {
+                prog.special_rules = sr.replace(/\[squads:\d+\]/gi, `[squads:${customSquads}]`);
+            }
+        }
         if (supabaseClient) {
             const cleanProg = sanitizeProgramPayloadForSupabase(prog);
-            const { data, error } = await supabaseClient.from('programs').insert(cleanProg).select();
-            if (error) throw error;
-            const created = data[0];
+            let created = null;
+            try {
+                const { data, error } = await supabaseClient.from('programs').insert(cleanProg).select();
+                if (error) throw error;
+                created = data[0];
+            } catch (err) {
+                if (err && (err.code === '42703' || (err.message && err.message.includes('max_squads')))) {
+                    console.warn("Supabase programs table missing max_squads column. Retrying insert without it:", err.message);
+                    const retryProg = { ...cleanProg };
+                    delete retryProg.max_squads;
+                    const { data: retryData, error: retryErr } = await supabaseClient.from('programs').insert(retryProg).select();
+                    if (retryErr) throw retryErr;
+                    created = retryData[0];
+                } else {
+                    throw err;
+                }
+            }
+            if (created) {
+                const targetId = created.id;
+                const targetCode = created.code || prog.code;
+                if (prog.format) {
+                    const fMap = this.getFormatMap();
+                    if (targetId) fMap[targetId] = prog.format;
+                    if (targetCode) fMap[targetCode] = prog.format;
+                    this.saveFormatMap(fMap);
+                    if (!this._supabaseCommsTableMissing) {
+                        try {
+                            supabaseClient.from('communications').upsert({
+                                id: 'sys_program_formats',
+                                sender_role: 'admin', sender_id: 'admin', sender_name: 'Central Admin', recipient_type: 'system_sync',
+                                title: 'Program Formats Map', message: JSON.stringify(fMap), priority: 'normal', type: 'notification'
+                            }).then(() => {}, () => {});
+                        } catch (_) {}
+                    }
+                    created.format = prog.format;
+                }
+                if (prog.quota_type) {
+                    const qMap = this.getQuotaTypesMap();
+                    if (targetId) qMap[targetId] = prog.quota_type;
+                    if (targetCode) qMap[targetCode] = prog.quota_type;
+                    this.saveQuotaTypesMap(qMap);
+                    if (!this._supabaseCommsTableMissing) {
+                        try {
+                            supabaseClient.from('communications').upsert({
+                                id: 'sys_program_quota_types',
+                                sender_role: 'admin', sender_id: 'admin', sender_name: 'Central Admin', recipient_type: 'system_sync',
+                                title: 'Program Quota Types Map', message: JSON.stringify(qMap), priority: 'normal', type: 'notification'
+                            }).then(() => {}, () => {});
+                        } catch (_) {}
+                    }
+                    created.quota_type = prog.quota_type;
+                }
+                if (prog.points_attribution) {
+                    const ptsMap = this.getPointsAttributionMap();
+                    if (targetId) ptsMap[targetId] = prog.points_attribution;
+                    if (targetCode) ptsMap[targetCode] = prog.points_attribution;
+                    this.savePointsAttributionMap(ptsMap);
+                    if (!this._supabaseCommsTableMissing) {
+                        try {
+                            supabaseClient.from('communications').upsert({
+                                id: 'sys_program_points_attribution',
+                                sender_role: 'admin', sender_id: 'admin', sender_name: 'Central Admin', recipient_type: 'system_sync',
+                                title: 'Program Points Attribution Map', message: JSON.stringify(ptsMap), priority: 'normal', type: 'notification'
+                            }).then(() => {}, () => {});
+                        } catch (_) {}
+                    }
+                    created.points_attribution = prog.points_attribution;
+                }
+                if (customSquads) {
+                    const sMap = this.getMaxSquadsMap();
+                    if (targetId) sMap[targetId] = customSquads;
+                    if (targetCode) sMap[targetCode] = customSquads;
+                    this.saveMaxSquadsMap(sMap);
+                    if (!this._supabaseCommsTableMissing) {
+                        try {
+                            supabaseClient.from('communications').upsert({
+                                id: 'sys_program_max_squads',
+                                sender_role: 'admin', sender_id: 'admin', sender_name: 'Central Admin', recipient_type: 'system_sync',
+                                title: 'Program Max Squads Map', message: JSON.stringify(sMap), priority: 'normal', type: 'notification'
+                            }).then(() => {}, () => {});
+                        } catch (_) {}
+                    }
+                    created.max_squads = customSquads;
+                }
+            }
             if (typeof this.broadcastRealtime === 'function') {
                 this.broadcastRealtime('PROGRAM_CREATED', { program: created });
             }
             return created;
         }
         const db = getMockDb();
-        const newProg = { id: 'prog-' + Date.now(), status: 'draft', locked: false, active_code: null, timer_state: null, judge_names: {}, ...prog };
+        const newProg = { id: 'prog-' + Date.now(), status: 'draft', locked: false, active_code: null, timer_state: null, judge_names: {}, max_squads: customSquads, ...prog };
         db.programs.push(newProg);
         saveMockDb(db);
         if (typeof this.broadcastRealtime === 'function') {
@@ -1990,23 +2295,147 @@ const FestDB = {
         let result = null;
         if (supabaseClient) {
             const cleanUpdates = sanitizeProgramPayloadForSupabase(updates);
+            if (typeof window !== 'undefined' && window._festMissingProgramColumns && window._festMissingProgramColumns.has('max_squads')) {
+                delete cleanUpdates.max_squads;
+            }
             const reqLot = updates.requires_lot;
             const sentAnnounce = updates.sent_to_announce;
             const tieRes = updates.tie_resolution;
             const assignedKeys = updates.assigned_judge_keys;
             const customDur = updates.duration_minutes !== undefined ? updates.duration_minutes : updates.duration;
+            const customFormat = updates.format;
+            const customQuota = updates.quota_type;
+            const customPoints = updates.points_attribution;
+            const customSquads = updates.max_squads !== undefined ? (parseInt(updates.max_squads, 10) || 1) : undefined;
 
             delete cleanUpdates.requires_lot;
             delete cleanUpdates.sent_to_announce;
             delete cleanUpdates.tie_resolution;
             delete cleanUpdates.assigned_judge_keys;
             delete cleanUpdates.duration;
+            delete cleanUpdates.format;
+            delete cleanUpdates.quota_type;
+            delete cleanUpdates.points_attribution;
 
-            const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
+                        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
             const pExisting = (getMockDb().programs || []).find(x => x.id === id || x.code === id)
                 || (typeof gPrograms !== 'undefined' && Array.isArray(gPrograms) ? gPrograms.find(x => x.id === id || x.code === id) : null);
             const targetUuid = isUuid ? id : (pExisting?.id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(pExisting.id) ? pExisting.id : null);
             const targetCode = !isUuid ? id : (pExisting?.code || null);
+
+            if (customSquads !== undefined) {
+                let sr = cleanUpdates.special_rules !== undefined ? cleanUpdates.special_rules : (updates.special_rules !== undefined ? updates.special_rules : '');
+                if (customSquads > 1) {
+                    if (!sr.includes('[squads:')) {
+                        sr = sr ? `${sr} [squads:${customSquads}]` : `[squads:${customSquads}]`;
+                    } else {
+                        sr = sr.replace(/\[squads:\d+\]/gi, `[squads:${customSquads}]`);
+                    }
+                } else {
+                    sr = sr.replace(/\[squads:\d+\]/gi, '').trim();
+                }
+                cleanUpdates.special_rules = sr;
+                updates.special_rules = sr;
+
+                const sMap = this.getMaxSquadsMap();
+                sMap[id] = customSquads;
+                if (targetUuid) sMap[targetUuid] = customSquads;
+                if (targetCode) sMap[targetCode] = customSquads;
+                this.saveMaxSquadsMap(sMap);
+                if (!this._supabaseCommsTableMissing) {
+                    try {
+                        supabaseClient.from('communications').upsert({
+                            id: 'sys_program_max_squads',
+                            sender_role: 'admin', sender_id: 'admin', sender_name: 'Central Admin', recipient_type: 'system_sync',
+                            title: 'Program Max Squads Map', message: JSON.stringify(sMap), priority: 'normal', type: 'notification'
+                        }).then(() => {}, () => {});
+                    } catch (_) {}
+                }
+            }
+
+            if (customFormat !== undefined) {
+                const fMap = this.getFormatMap();
+                fMap[id] = customFormat;
+                if (targetUuid) fMap[targetUuid] = customFormat;
+                if (targetCode) fMap[targetCode] = customFormat;
+                this.saveFormatMap(fMap);
+
+                if (customFormat === 'group') {
+                    updates.is_group = true;
+                } else if (customFormat === 'solo') {
+                    updates.is_group = false;
+                }
+
+                if (supabaseClient && !this._supabaseCommsTableMissing) {
+                    try {
+                        supabaseClient.from('communications').upsert({
+                            id: 'sys_program_formats',
+                            sender_role: 'admin',
+                            sender_id: 'admin',
+                            sender_name: 'Central Admin',
+                            recipient_type: 'system_sync',
+                            title: 'Program Formats Map',
+                            message: JSON.stringify(fMap),
+                            priority: 'normal',
+                            type: 'notification'
+                        }).then(() => {}, () => {});
+                    } catch (_) {}
+                }
+            }
+
+            if (customQuota !== undefined) {
+                const qMap = this.getQuotaTypesMap();
+                qMap[id] = customQuota;
+                if (targetUuid) qMap[targetUuid] = customQuota;
+                if (targetCode) qMap[targetCode] = customQuota;
+                this.saveQuotaTypesMap(qMap);
+
+                if (customQuota === 'non_quota') {
+                    cleanUpdates.is_free_item = true;
+                } else if (customQuota === 'stage_quota' || customQuota === 'non_stage_quota') {
+                    cleanUpdates.is_free_item = false;
+                }
+
+                if (supabaseClient && !this._supabaseCommsTableMissing) {
+                    try {
+                        supabaseClient.from('communications').upsert({
+                            id: 'sys_program_quota_types',
+                            sender_role: 'admin',
+                            sender_id: 'admin',
+                            sender_name: 'Central Admin',
+                            recipient_type: 'system_sync',
+                            title: 'Program Quota Types Map',
+                            message: JSON.stringify(qMap),
+                            priority: 'normal',
+                            type: 'notification'
+                        }).then(() => {}, () => {});
+                    } catch (_) {}
+                }
+            }
+
+            if (customPoints !== undefined) {
+                const pMap = this.getPointsAttributionMap();
+                pMap[id] = customPoints;
+                if (targetUuid) pMap[targetUuid] = customPoints;
+                if (targetCode) pMap[targetCode] = customPoints;
+                this.savePointsAttributionMap(pMap);
+
+                if (supabaseClient && !this._supabaseCommsTableMissing) {
+                    try {
+                        supabaseClient.from('communications').upsert({
+                            id: 'sys_program_points_attribution',
+                            sender_role: 'admin',
+                            sender_id: 'admin',
+                            sender_name: 'Central Admin',
+                            recipient_type: 'system_sync',
+                            title: 'Program Points Attribution Map',
+                            message: JSON.stringify(pMap),
+                            priority: 'normal',
+                            type: 'notification'
+                        }).then(() => {}, () => {});
+                    } catch (_) {}
+                }
+            }
 
             if (assignedKeys !== undefined) {
                 const kMap = this.getAssignedJudgeKeysMap();
@@ -2082,9 +2511,13 @@ const FestDB = {
                 if (error) throw error;
                 result = data && data[0] ? data[0] : { id, ...cleanUpdates };
             } catch (err) {
-                // If error is caused by missing is_published, published_at, criteria_snapshot, or duration columns
-                if (err.message && (err.message.includes('is_published') || err.message.includes('published_at') || err.message.includes('criteria_snapshot') || err.message.includes('duration') || err.message.includes('duration_minutes'))) {
+                // If error is caused by missing is_published, published_at, criteria_snapshot, duration, or max_squads columns (PostgREST 42703)
+                if (err && (err.code === '42703' || (err.message && (err.message.includes('is_published') || err.message.includes('published_at') || err.message.includes('criteria_snapshot') || err.message.includes('duration') || err.message.includes('duration_minutes') || err.message.includes('max_squads'))))) {
                     console.warn("Supabase programs schema cache missing columns. Retrying update without them:", err.message);
+                    if (typeof window !== 'undefined') {
+                        if (!window._festMissingProgramColumns) window._festMissingProgramColumns = new Set();
+                        if (err.message && err.message.includes('max_squads')) window._festMissingProgramColumns.add('max_squads');
+                    }
                     const retryUpdates = { ...cleanUpdates };
                     const wasPublished = retryUpdates.is_published;
                     delete retryUpdates.is_published;
@@ -2092,6 +2525,7 @@ const FestDB = {
                     delete retryUpdates.criteria_snapshot;
                     delete retryUpdates.duration;
                     delete retryUpdates.duration_minutes;
+                    delete retryUpdates.max_squads;
                     if (wasPublished !== undefined) {
                         const pubSet = this.getPublishedProgramIds();
                         if (wasPublished) {
@@ -2122,12 +2556,20 @@ const FestDB = {
             if (tieRes !== undefined) result.tie_resolution = tieRes;
             if (reqLot !== undefined) result.requires_lot = !!reqLot;
             if (assignedKeys !== undefined) result.assigned_judge_keys = assignedKeys;
+            if (customFormat !== undefined) result.format = customFormat;
+            if (customQuota !== undefined) result.quota_type = customQuota;
+            if (customPoints !== undefined) result.points_attribution = customPoints;
+            if (customSquads !== undefined) result.max_squads = customSquads;
         } else {
             const db = getMockDb();
             const p = db.programs.find(x => x.id === id);
             if (p) {
                 p.updated_at = new Date().toISOString();
                 Object.assign(p, updates);
+                if (customFormat !== undefined) p.format = customFormat;
+                if (customQuota !== undefined) p.quota_type = customQuota;
+                if (customPoints !== undefined) p.points_attribution = customPoints;
+                if (customSquads !== undefined) p.max_squads = customSquads;
             }
             saveMockDb(db);
             result = p || { id, ...updates };
@@ -2146,6 +2588,30 @@ const FestDB = {
             const kMap = this.getAssignedJudgeKeysMap();
             kMap[id] = updates.assigned_judge_keys;
             this.saveAssignedJudgeKeysMap(kMap);
+        }
+        if (updates.format !== undefined) {
+            const fMap = this.getFormatMap();
+            fMap[id] = updates.format;
+            if (result?.code) fMap[result.code] = updates.format;
+            this.saveFormatMap(fMap);
+            if (result) {
+                result.format = updates.format;
+                result.is_group = (updates.format === 'group');
+            }
+        }
+        if (updates.quota_type !== undefined) {
+            const qMap = this.getQuotaTypesMap();
+            qMap[id] = updates.quota_type;
+            if (result?.code) qMap[result.code] = updates.quota_type;
+            this.saveQuotaTypesMap(qMap);
+            if (result) result.quota_type = updates.quota_type;
+        }
+        if (updates.points_attribution !== undefined) {
+            const pMap = this.getPointsAttributionMap();
+            pMap[id] = updates.points_attribution;
+            if (result?.code) pMap[result.code] = updates.points_attribution;
+            this.savePointsAttributionMap(pMap);
+            if (result) result.points_attribution = updates.points_attribution;
         }
 
         if (result && result.updated_at && typeof TimerEngine !== 'undefined' && typeof TimerEngine.calibrateWithServerTime === 'function') {
@@ -2291,6 +2757,72 @@ const FestDB = {
             const cleanList = progList.map(p => sanitizeProgramPayloadForSupabase(p));
             const { data, error } = await supabaseClient.from('programs').insert(cleanList).select();
             if (error) throw error;
+
+            const fMap = this.getFormatMap();
+            const qMap = this.getQuotaTypesMap();
+            const ptsMap = this.getPointsAttributionMap();
+            let hasF = false, hasQ = false, hasPts = false;
+
+            progList.forEach((orig, idx) => {
+                const inserted = data[idx];
+                const keyId = inserted?.id || orig.id;
+                const keyCode = inserted?.code || orig.code;
+                if (orig.format) {
+                    if (keyId) fMap[keyId] = orig.format;
+                    if (keyCode) fMap[keyCode] = orig.format;
+                    hasF = true;
+                    if (inserted) inserted.format = orig.format;
+                }
+                if (orig.quota_type) {
+                    if (keyId) qMap[keyId] = orig.quota_type;
+                    if (keyCode) qMap[keyCode] = orig.quota_type;
+                    hasQ = true;
+                    if (inserted) inserted.quota_type = orig.quota_type;
+                }
+                if (orig.points_attribution) {
+                    if (keyId) ptsMap[keyId] = orig.points_attribution;
+                    if (keyCode) ptsMap[keyCode] = orig.points_attribution;
+                    hasPts = true;
+                    if (inserted) inserted.points_attribution = orig.points_attribution;
+                }
+            });
+
+            if (hasF) {
+                this.saveFormatMap(fMap);
+                if (!this._supabaseCommsTableMissing) {
+                    try {
+                        supabaseClient.from('communications').upsert({
+                            id: 'sys_program_formats',
+                            sender_role: 'admin', sender_id: 'admin', sender_name: 'Central Admin', recipient_type: 'system_sync',
+                            title: 'Program Formats Map', message: JSON.stringify(fMap), priority: 'normal', type: 'notification'
+                        }).then(() => {}, () => {});
+                    } catch (_) {}
+                }
+            }
+            if (hasQ) {
+                this.saveQuotaTypesMap(qMap);
+                if (!this._supabaseCommsTableMissing) {
+                    try {
+                        supabaseClient.from('communications').upsert({
+                            id: 'sys_program_quota_types',
+                            sender_role: 'admin', sender_id: 'admin', sender_name: 'Central Admin', recipient_type: 'system_sync',
+                            title: 'Program Quota Types Map', message: JSON.stringify(qMap), priority: 'normal', type: 'notification'
+                        }).then(() => {}, () => {});
+                    } catch (_) {}
+                }
+            }
+            if (hasPts) {
+                this.savePointsAttributionMap(ptsMap);
+                if (!this._supabaseCommsTableMissing) {
+                    try {
+                        supabaseClient.from('communications').upsert({
+                            id: 'sys_program_points_attribution',
+                            sender_role: 'admin', sender_id: 'admin', sender_name: 'Central Admin', recipient_type: 'system_sync',
+                            title: 'Program Points Attribution Map', message: JSON.stringify(ptsMap), priority: 'normal', type: 'notification'
+                        }).then(() => {}, () => {});
+                    } catch (_) {}
+                }
+            }
             return data;
         }
         const db = getMockDb();
@@ -2373,12 +2905,20 @@ const FestDB = {
                     db.program_registrations = allData;
                     saveMockDb(db);
                 }
+                const squadsMap = this.getSquadsMap();
+                allData.forEach(r => {
+                    r.squad_code = r.squad_code || squadsMap[r.id] || '1';
+                });
                 return allData;
             } catch (err) {
                 console.warn('Could not fetch registrations from Supabase, loading from local cache:', err);
             }
         }
         const all = getMockDb().program_registrations || [];
+        const squadsMap = this.getSquadsMap();
+        all.forEach(r => {
+            r.squad_code = r.squad_code || squadsMap[r.id] || '1';
+        });
         return programId ? all.filter(r => r.program_id === programId) : all;
     },
 
@@ -2488,25 +3028,60 @@ const FestDB = {
                 member_id: e.memberId,
                 status: 'confirmed',
                 lot_code: e.lotCode || '',
+                squad_code: String(e.squadCode || e.squad_code || '1'),
                 updated_at: now
             }));
 
-            const { data, error } = await supabaseClient
-                .from('program_registrations')
-                .upsert(records, { onConflict: 'program_id,member_id' })
-                .select();
-            if (error) throw error;
-            results.push(...(data || []));
+            let upsertData = null;
+            try {
+                const { data, error } = await supabaseClient
+                    .from('program_registrations')
+                    .upsert(records, { onConflict: 'program_id,member_id' })
+                    .select();
+                if (error) throw error;
+                upsertData = data;
+            } catch (err) {
+                if (err && (err.code === '42703' || (err.message && err.message.includes('squad_code')))) {
+                    console.warn("Supabase program_registrations table missing squad_code column. Retrying upsert without it:", err.message);
+                    const retryRecords = records.map(r => {
+                        const copy = { ...r };
+                        delete copy.squad_code;
+                        return copy;
+                    });
+                    const { data: retryData, error: retryErr } = await supabaseClient
+                        .from('program_registrations')
+                        .upsert(retryRecords, { onConflict: 'program_id,member_id' })
+                        .select();
+                    if (retryErr) throw retryErr;
+                    upsertData = retryData;
+                } else {
+                    throw err;
+                }
+            }
+
+            const squadsMap = this.getSquadsMap();
+            (upsertData || []).forEach(r => {
+                const matchedEntry = entries.find(e => String(e.programId) === String(r.program_id) && String(e.memberId) === String(r.member_id));
+                const sCode = String(matchedEntry?.squadCode || matchedEntry?.squad_code || r.squad_code || '1');
+                r.squad_code = sCode;
+                if (r.id) squadsMap[r.id] = sCode;
+            });
+            this.saveSquadsMap(squadsMap);
+            results.push(...(upsertData || []));
         } else {
             const db = getMockDb();
             db.program_registrations = db.program_registrations || [];
+            const squadsMap = this.getSquadsMap();
 
             entries.forEach(e => {
+                const sCode = String(e.squadCode || e.squad_code || '1');
                 let existing = db.program_registrations.find(r => r.program_id === e.programId && r.member_id === e.memberId);
                 if (existing) {
                     existing.status = 'confirmed';
                     existing.lot_code = e.lotCode || existing.lot_code || '';
+                    existing.squad_code = sCode;
                     existing.updated_at = now;
+                    squadsMap[existing.id] = sCode;
                     results.push(existing);
                 } else {
                     const newReg = {
@@ -2515,14 +3090,17 @@ const FestDB = {
                         member_id: e.memberId,
                         status: 'confirmed',
                         lot_code: e.lotCode || '',
+                        squad_code: sCode,
                         duration_used: null,
                         created_at: now,
                         updated_at: now
                     };
                     db.program_registrations.push(newReg);
+                    squadsMap[newReg.id] = sCode;
                     results.push(newReg);
                 }
             });
+            this.saveSquadsMap(squadsMap);
             saveMockDb(db);
         }
 
@@ -3156,6 +3734,9 @@ const FestDB = {
                             const cfg = data[0];
                             this._festConfigCache = cfg;
                             this._festConfigCacheTs = Date.now();
+                            if (typeof window !== 'undefined') {
+                                window.gFestConfig = { ...(window.gFestConfig || {}), ...cfg };
+                            }
                             if (cfg.scoring_mode && typeof RulesEngine !== 'undefined' && RulesEngine.setActiveScoringMode) {
                                 RulesEngine.setActiveScoringMode(cfg.scoring_mode);
                             }
@@ -3249,7 +3830,7 @@ const FestDB = {
             console.warn('Could not read fest_config for scoring mode, checking localStorage', e);
         }
         const local = (typeof localStorage !== 'undefined') ? localStorage.getItem('FEST_SCORING_MODE') : null;
-        const finalMode = local || 'scale_100';
+        const finalMode = local || 'arts_alive_composite';
         if (typeof RulesEngine !== 'undefined' && RulesEngine.setActiveScoringMode) {
             RulesEngine.setActiveScoringMode(finalMode);
         }
@@ -3313,7 +3894,7 @@ const FestDB = {
             console.warn('Could not read fest_config for points scope, checking localStorage', e);
         }
         const local = (typeof localStorage !== 'undefined') ? localStorage.getItem('FEST_POINTS_SCOPE') : null;
-        const finalScope = local || 'all_graded';
+        const finalScope = local || 'top3_only';
         if (typeof RulesEngine !== 'undefined' && RulesEngine.setActivePointsScope) {
             RulesEngine.setActivePointsScope(finalScope);
         }

@@ -2804,15 +2804,16 @@ function getGroupedProgramCandidates(prog = currentProgram, filterConfirmedOnly 
         });
     }
 
-    // Consolidated grouping for Group Programmes (1 entry per Team / Lot)
+    // Consolidated grouping for Group Programmes (1 entry per Team / Squad / Lot)
     const teamMap = new Map();
     baseRegs.forEach(r => {
         const mem = (jMembers || []).find(m => String(m.id) === String(r.member_id)) || {};
+        const squadCode = String(r.squad_code || '1');
         let groupKey = '';
         if (r.lot_code && r.lot_code.trim()) {
             groupKey = `lot_${r.lot_code.trim().toUpperCase()}`;
         } else if (mem.team_id) {
-            groupKey = `team_${String(mem.team_id)}`;
+            groupKey = `team_${String(mem.team_id)}__sq_${squadCode}`;
         } else {
             groupKey = `solo_${r.id}`;
         }
@@ -2829,13 +2830,24 @@ function getGroupedProgramCandidates(prog = currentProgram, filterConfirmedOnly 
         const siblingMems = teamRegs.map(r => (jMembers || []).find(m => String(m.id) === String(r.member_id)) || {});
         const firstMem = siblingMems[0] || {};
         const teamObj = (jTeams || []).find(t => String(t.id) === String(firstMem.team_id)) || {};
+        const squadCode = String(repReg.squad_code || '1');
 
+        grpItem.squad_code = squadCode;
         grpItem._isGroupLot = true;
         grpItem._siblingRegs = teamRegs;
         grpItem._siblingMems = siblingMems;
         grpItem._combinedChestNos = siblingMems.map(m => m.chest_number).filter(Boolean).join(', ');
         grpItem._combinedNames = siblingMems.map(m => m.name).filter(Boolean).join(', ');
-        grpItem._teamName = teamObj.name || firstMem.team_name || 'Group Team';
+
+        const maxSquads = (typeof RulesEngine !== 'undefined' && RulesEngine.getProgramMaxSquads) 
+            ? RulesEngine.getProgramMaxSquads(prog) 
+            : (prog.max_squads || 1);
+        const baseTeamName = teamObj.name || firstMem.team_name || 'Group Team';
+        if (maxSquads > 1 || squadCode !== '1') {
+            grpItem._teamName = `${baseTeamName} (Squad ${squadCode})`;
+        } else {
+            grpItem._teamName = baseTeamName;
+        }
 
         const allCancelled = teamRegs.every(r => r.status === 'cancelled');
         grpItem.status = allCancelled ? 'cancelled' : 'confirmed';

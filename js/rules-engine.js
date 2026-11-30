@@ -7,14 +7,18 @@
 // ==============================================================================
 
 const RulesEngine = {
-    // 0. Section Normalizers & Classifiers (Art Alive: Senior, Junior, General)
+    // 0. Section Normalizers & Classifiers (Art Alive: Junior, Senior, General)
     normalizeSection(sec) {
         if (!sec) return 'General';
         const raw = String(sec).trim();
         const s = raw.toLowerCase();
-        if (s.includes('sub-junior') || s.includes('sub junior')) return 'Sub-Junior';
-        if (s.includes('prime') || s.includes('senior') || s === 'sr') return 'Senior';
-        if (s.includes('core') || s.includes('junior') || s === 'jr') return 'Junior';
+        if (s.includes('sub-junior') || s.includes('sub junior')) return 'Sub Junior';
+        if (s.includes('prime') || s === 'senior' || s === 'sr') {
+            return 'Senior';
+        }
+        if (s.includes('core') || s === 'junior' || s === 'jr') {
+            return 'Junior';
+        }
         if (s.includes('public') || s.includes('general') || s === 'gen' || s === 'open') return 'General';
         return raw;
     },
@@ -24,58 +28,104 @@ const RulesEngine = {
         return (s.includes('core') || s.includes('junior')) && !s.includes('sub-junior') && !s.includes('sub junior');
     },
 
-    isJunior(sec) {
-        return this.isCore(sec);
-    },
-
     isPrime(sec) {
         const s = String(sec || '').trim().toLowerCase();
         return s.includes('prime') || s.includes('senior');
     },
 
-    isSenior(sec) {
-        return this.isPrime(sec);
-    },
-
     isPublic(sec) {
         const s = String(sec || '').trim().toLowerCase();
-        return s.includes('public') || s.includes('general') || s === 'open' || s === 'common' || s === 'all';
+        return s.includes('public') || s.includes('general');
     },
 
-    isGeneral(sec) {
-        return this.isPublic(sec);
+    isOpenSection(sec) {
+        const s = String(sec || '').trim().toLowerCase();
+        return s.includes('general') || s.includes('public') || s === 'open' || s === 'common' || s === 'all';
+    },
+
+    getProgramMaxSquads(prog) {
+        if (!prog) return 1;
+        // Squads strictly only apply to Group events. Solo events (participants === 1) never have squads!
+        const isGroup = this.isGroup ? this.isGroup(prog) : (prog.is_group || (prog.participants && parseInt(prog.participants, 10) > 1));
+        if (!isGroup) return 1;
+        if (typeof prog.max_squads === 'number' && prog.max_squads >= 1) return prog.max_squads;
+        if (typeof prog.max_squads === 'string' && !isNaN(parseInt(prog.max_squads, 10))) {
+            const parsed = parseInt(prog.max_squads, 10);
+            if (parsed >= 1) return parsed;
+        }
+        if (prog.special_rules && typeof prog.special_rules === 'string') {
+            const m = prog.special_rules.match(/\[squads:(\d+)\]/i);
+            if (m && m[1]) {
+                const parsed = parseInt(m[1], 10);
+                if (parsed >= 1) return parsed;
+            }
+        }
+        try {
+            if (typeof localStorage !== 'undefined') {
+                const raw = localStorage.getItem('FEST_MAX_SQUADS_MAP');
+                if (raw) {
+                    const map = JSON.parse(raw);
+                    if (map && map[prog.id]) return parseInt(map[prog.id], 10) || 1;
+                }
+            }
+        } catch (e) {}
+        return 1;
     },
 
     // 1. Program Category Classifiers
-    // Art Alive Rule: All group are named Public, all Public are group.
-    // There are NO stage and non-stage group programmes.
     isGroup(prog) {
         if (!prog) return false;
-        if (prog.is_group === false || prog.isGroup === false) return false;
-        if (prog.is_group === true || prog.isGroup === true) return true;
-        const code = (prog.code || '').trim();
-        // Core Zone (C) and Prime Zone (P) events are solo/individual events
-        if (code.startsWith('C') || (code.startsWith('P') && !code.startsWith('PB'))) return false;
 
+        // 1. Explicit format overrides (Primary Data-Driven Policy)
+        if (prog.format === 'group') return true;
+        if (prog.format === 'individual' || prog.format === 'solo') return false;
+
+        // 2. Explicit boolean flags
+        if (prog.is_group === true || prog.isGroup === true) return true;
+        if (prog.is_group === false || prog.isGroup === false) return false;
+
+        // 3. Configuration policy: Team Only points + Non-Quota => Collaborative Group
+        if (prog.points_attribution === 'team_only' && (prog.quota_type === 'non_quota' || prog.is_free_item === true)) return true;
+
+        // 4. Individual Stage/Non-Stage quota explicitly marked => Solo
+        if (prog.quota_type === 'stage_quota' || prog.quota_type === 'non_stage_quota') return false;
+
+        // 5. Participant count logic: 3 or more participants is universally a Group
+        const parts = parseInt(prog.participants || prog.max_team_entries || '1', 10);
+        if (parts >= 3) return true;
+
+        // Dedicated Solo Speech/Elocution check: solo speech events are never groups
+        const nameLower = (prog.name || '').trim().toLowerCase();
+        const isSpeechOrElocution = nameLower.includes('speech') || nameLower.includes('elocution') || nameLower.includes('prasangam') || nameLower.includes('prabhashanam') || nameLower.includes('debate');
+        if (isSpeechOrElocution && parts <= 1) return false;
+
+        // 6. Dedicated Group / Public type/section/name indicators
+        const codeUpper = (prog.code || '').trim().toUpperCase();
         const typ = (prog.type || '').trim().toLowerCase();
         const sec = (prog.section || '').trim().toLowerCase();
         const cat = (prog.category || '').trim().toLowerCase();
         const name = (prog.name || '').trim().toLowerCase();
-
-        // Any programme marked Public or General (or PB) is a Group programme!
-        if (code.startsWith('PB') || typ === 'public' || sec.includes('public') || sec === 'general' || typ === 'general') return true;
+        if (codeUpper.startsWith('PB') || typ === 'public' || sec.includes('public')) return true;
         if (typ.includes('group') || cat.includes('group') || cat.includes('public') || name.includes('group')) return true;
 
-        const parts = parseInt(prog.participants || '1', 10);
-        if (parts > 1 && !sec.includes('core') && !sec.includes('prime') && !sec.includes('junior') && !sec.includes('senior')) return true;
+        // 7. Core Zone (C), Prime Zone (P), Junior (J), Senior (S) events are solo/individual events unless PB
+        if (codeUpper.startsWith('C') || codeUpper.startsWith('J') || codeUpper.startsWith('S') || (codeUpper.startsWith('P') && !codeUpper.startsWith('PB'))) return false;
+
+        // 8. Legacy fallback for existing festival 2-member collaborative pairs (G02 removed: Bilingual Speech is solo stage)
+        if (['G23', 'G17', 'G09', 'J12', 'J08', 'J07', 'S11'].includes(codeUpper)) return true;
 
         return false;
     },
 
     isGeneral(prog) {
         if (!prog) return false;
-        if (prog.is_free_item === true) return true;
-        return this.isGroup(prog);
+        const sec = (prog.section || '').trim().toLowerCase();
+        const typ = (prog.type || '').trim().toLowerCase();
+        const codeUpper = (prog.code || '').trim().toUpperCase();
+        // Sub-apps and custom sections like junior/senior/core/prime/high zone/mid zone/low zone are not general
+        if (sec.includes('junior') || sec.includes('senior') || sec.includes('core') || sec.includes('prime') || sec.includes('zone')) return false;
+        if (codeUpper.startsWith('J') || codeUpper.startsWith('S') || codeUpper.startsWith('C') || (codeUpper.startsWith('P') && !codeUpper.startsWith('PB'))) return false;
+        return sec === 'general' || sec === 'public' || sec === 'public zone' || typ === 'public' || (codeUpper.startsWith('G') && sec !== 'senior' && sec !== 'junior');
     },
 
     isSpecial(prog) {
@@ -88,46 +138,49 @@ const RulesEngine = {
 
     // Check if a programme's points contribute to Individual Championship (Kalaprathibha/Student Champion)
     // Per official festival rules:
-    // - Group (Public) programmes belong to Team Championship only (NOT individual).
-    // - Only Individual (Solo) Stage & Non-Stage items in Core / Prime sections count for the student.
+    // - Group programmes belong to Team Championship only (NOT individual).
+    // - Solo Stage & Non-Stage items (Junior, Senior, General) count for the student.
     isIndividualEligible(prog) {
         if (!prog) return false;
-        // Explicit point attribution rule:
+        if (this.isGroup(prog)) return false;
+        if (this.isSpecial(prog)) return false;
         if (prog.points_attribution === 'team_only' || prog.points_attribution === 'none') return false;
         if (prog.points_attribution === 'both') return true;
-
-        if (this.isGroup(prog)) return false;
-        if (this.isGeneral(prog)) return false;
-        if (this.isSpecial(prog)) return false;
         if (prog.is_free_item === true) return false;
-        const sec = (prog.section || '').trim().toLowerCase();
         const typ = (prog.type || '').trim().toLowerCase();
-        if (this.isPublic(sec) || typ === 'public' || typ === 'general' || typ === 'special') return false;
+        if (typ === 'public' || typ === 'special') return false;
+        // Solo General, Junior, and Senior quota events count for individual championship
         return true;
     },
 
     // Solo Non-Stage only (no group non-stage)
     isNonStage(prog) {
         if (!prog) return false;
-        if (this.isGroup(prog) || this.isGeneral(prog) || this.isSpecial(prog)) return false;
+        if (this.isGroup(prog) || this.isSpecial(prog)) return false;
+        if (prog.quota_type === 'non_stage_quota') return true;
+        if (prog.quota_type === 'stage_quota') return false;
         const typ = (prog.type || '').trim().toLowerCase();
-        return typ.includes('non') || typ.includes('off');
+        return typ.includes('non') || typ.includes('off') || typ.includes('written') || typ.includes('exam') || typ.includes('art');
     },
 
     // Solo Stage only (no group stage)
     isStage(prog) {
         if (!prog) return false;
-        if (this.isGroup(prog) || this.isGeneral(prog) || this.isSpecial(prog) || this.isNonStage(prog)) return false;
+        if (this.isGroup(prog) || this.isSpecial(prog) || this.isNonStage(prog)) return false;
+        if (prog.quota_type === 'stage_quota') return true;
+        if (prog.quota_type === 'non_stage_quota') return false;
         const typ = (prog.type || '').trim().toLowerCase();
-        return typ.includes('stage') || typ === '';
+        const name = (prog.name || '').trim().toLowerCase();
+        if (name.includes('speech') || name.includes('elocution') || name.includes('debate') || name.includes('prasangam') || name.includes('prabhashanam')) return true;
+        return typ.includes('stage') || typ === '' || typ === 'solo' || typ === 'individual';
     },
 
-    // Check if an event qualifies as exempt from individual quotas (General, Special, or is_free_item)
+    // Check if an event qualifies as exempt from individual quotas (Special, or is_free_item)
     isExempt(typeStr = '', descStr = '', program = null) {
-        // Bug #13 Fix: Respect the is_free_item DB flag in addition to string-based matching
         if (program && program.is_free_item === true) return true;
+        if (program && program.quota_type === 'non_quota') return true;
         const combined = `${typeStr || ''} ${descStr || ''}`.toLowerCase();
-        return combined.includes('general') || combined.includes('public') || combined.includes('special') || combined.includes('open');
+        return combined.includes('special');
     },
 
     // Check if event section matches member section
@@ -137,8 +190,8 @@ const RulesEngine = {
         const mSec = (memberSection || '').trim().toLowerCase();
         const pSec = (program.section || '').trim().toLowerCase();
 
-        // If programme is a group programme, or section is explicitly public zone / general / open / common or unspecified, open to all sections (both Prime & Core)
-        if (!pSec || this.isPublic(pSec) || this.isGroup(program) || (program.type || '').toLowerCase() === 'public') {
+        // If programme is open to all sections (General, Public, Open, Common, or Group)
+        if (!pSec || this.isOpenSection(pSec) || this.isGroup(program) || (program.type || '').toLowerCase() === 'public') {
             return { compatible: true };
         }
 
@@ -151,19 +204,19 @@ const RulesEngine = {
 
         if (this.isCore(pSec)) {
             if (mSec.includes('sub-junior') || mSec.includes('sub junior') || !this.isCore(mSec)) {
-                return { compatible: false, reason: `Section Mismatch: Programme is Junior, but student is ${this.normalizeSection(memberSection)}` };
+                return { compatible: false, reason: `Section Mismatch: Programme is Core Zone, but student is ${this.normalizeSection(memberSection)}` };
             }
             return { compatible: true };
         }
 
         if (this.isPrime(pSec)) {
             if (!this.isPrime(mSec)) {
-                return { compatible: false, reason: `Section Mismatch: Programme is Senior, but student is ${this.normalizeSection(memberSection)}` };
+                return { compatible: false, reason: `Section Mismatch: Programme is Prime Zone, but student is ${this.normalizeSection(memberSection)}` };
             }
             return { compatible: true };
         }
 
-        if (mSec !== pSec && !mSec.includes(pSec) && !pSec.includes(mSec)) {
+        if (mSec !== pSec) {
             return { compatible: false, reason: `Section Mismatch: Programme is ${this.normalizeSection(program.section)}, but student is ${this.normalizeSection(memberSection)}` };
         }
 
@@ -176,6 +229,8 @@ const RulesEngine = {
         let nonStageCount = 0;
         let groupCount = 0;
         let generalCount = 0;
+        let generalStageCount = 0;   // tracks solo General Stage events (Bonus mode)
+        let generalNonStageCount = 0; // tracks solo General Non-Stage events (Bonus mode)
         let specialCount = 0;
 
         const strMemberId = String(memberId);
@@ -199,21 +254,40 @@ const RulesEngine = {
 
             const prog = (allPrograms || []).find(p => String(p.id) === regProgId);
             if (prog) {
-                // Bug #13 Fix & Dynamic Quota: non_quota or is_free_item programmes are exempt
-                if (prog.quota_type === 'non_quota' || prog.is_free_item === true) return;
+                const progNameLower = (prog.name || '').toLowerCase();
+                const isSpeech = progNameLower.includes('speech') || progNameLower.includes('elocution') || progNameLower.includes('debate') || progNameLower.includes('prasangam') || progNameLower.includes('prabhashanam');
+                const isSoloSpeech = isSpeech && !RulesEngine.isGroup(prog);
+
+                // Free / non-quota programmes are exempt from Stage and Non-Stage quota (unless it is a solo speech event without explicit is_free_item)
+                if ((prog.quota_type === 'non_quota' || prog.is_free_item === true) && !isSoloSpeech) {
+                    if (RulesEngine.isGroup(prog)) {
+                        groupCount++;
+                    }
+                    return;
+                }
+
+                // Bonus mode: track General section solo quota separately
+                const isGenProg = RulesEngine.isGeneral(prog) && !RulesEngine.isGroup(prog);
+                const generalMode = (typeof window !== 'undefined' && window.gGeneralMode) ? window.gGeneralMode : (typeof localStorage !== 'undefined' ? (localStorage.getItem('FEST_GENERAL_MODE') || 'integrated') : 'integrated');
 
                 if (prog.quota_type === 'stage_quota') {
-                    stageCount++;
+                    if (isGenProg && generalMode === 'bonus') {
+                        generalStageCount++;
+                    } else {
+                        stageCount++;
+                    }
                     return;
                 }
                 if (prog.quota_type === 'non_stage_quota') {
-                    nonStageCount++;
+                    if (isGenProg && generalMode === 'bonus') {
+                        generalNonStageCount++;
+                    } else {
+                        nonStageCount++;
+                    }
                     return;
                 }
 
-                if (RulesEngine.isGeneral(prog)) {
-                    generalCount++;
-                } else if (RulesEngine.isSpecial(prog)) {
+                if (RulesEngine.isSpecial(prog)) {
                     specialCount++;
                 } else if (RulesEngine.isGroup(prog)) {
                     groupCount++;
@@ -222,14 +296,22 @@ const RulesEngine = {
                 } else if (RulesEngine.isStage(prog)) {
                     stageCount++;
                 }
+                if (RulesEngine.isGeneral(prog)) {
+                    generalCount++;
+                }
             }
         });
 
         return {
+            stage: stageCount,
+            nonStage: nonStageCount,
+            group: groupCount,
             stageCount,
             nonStageCount,
             groupCount,
             generalCount,
+            generalStageCount,
+            generalNonStageCount,
             specialCount,
             totalCounted: stageCount + nonStageCount + groupCount,
             totalAll: countedProgIds.size
@@ -304,7 +386,7 @@ const RulesEngine = {
         }
 
         // 4. Resolve dynamic rule limits for member's section
-        const memberSec = (member.section || member.category || 'Public Zone').trim().toLowerCase();
+        const memberSec = (member.section || member.category || 'General').trim().toLowerCase();
         const isCore = this.isCore(memberSec);
         const defaultLimits = {
             max_stage_items: isCore ? 2 : 3,
@@ -313,12 +395,14 @@ const RulesEngine = {
         };
 
         // First find rule by exact or contains match with member's section name
-        let matchingRule = (rulesList || []).find(r => {
+        const safeRules = Array.isArray(rulesList) ? rulesList : (typeof rulesList === 'object' && rulesList !== null ? Object.values(rulesList) : []);
+
+        let matchingRule = safeRules.find(r => {
             const s = (r.section || '').trim().toLowerCase();
             return s === memberSec || s.includes(memberSec) || memberSec.includes(s);
         });
         if (!matchingRule) {
-            matchingRule = (rulesList || []).find(r => {
+            matchingRule = safeRules.find(r => {
                 const s = (r.section || '').toLowerCase();
                 return isCore ? (s.includes('core') || s.includes('junior')) : (s.includes('prime') || s.includes('senior'));
             }) || defaultLimits;
@@ -331,8 +415,54 @@ const RulesEngine = {
 
         const counts = RulesEngine.calculateParticipationCounts(member.id, allRegistrations, allPrograms, newProgram?.id);
 
-        // 4b. Bug #13 Fix & Dynamic Quota: non_quota or is_free_item programmes bypass all quota limits
-        if (newProgram.is_free_item === true || newProgram.quota_type === 'non_quota') {
+        // 4a. General Section — Bonus Quota Mode: enforce separate General limits
+        const generalMode = (typeof window !== 'undefined' && window.gGeneralMode) ? window.gGeneralMode : (typeof localStorage !== 'undefined' ? (localStorage.getItem('FEST_GENERAL_MODE') || 'integrated') : 'integrated');
+        if (generalMode === 'bonus' && RulesEngine.isGeneral(newProgram) && !RulesEngine.isGroup(newProgram) && !RulesEngine.isSpecial(newProgram)) {
+            // Find General rule from rulesList
+            const genRule = safeRules.find(r => (r.section || '').toLowerCase() === 'general');
+            const genStageLimit = genRule ? (genRule.max_stage_items !== undefined ? genRule.max_stage_items : 2) : 2;
+            const genNonStageLimit = genRule ? (genRule.max_non_stage_items !== undefined ? genRule.max_non_stage_items : 3) : 3;
+            const isGenStage = newProgram.quota_type === 'stage_quota' || (!newProgram.quota_type && RulesEngine.isStage(newProgram));
+            const isGenNonStage = newProgram.quota_type === 'non_stage_quota' || (!newProgram.quota_type && RulesEngine.isNonStage(newProgram));
+            if (isGenStage && counts.generalStageCount >= genStageLimit) {
+                return {
+                    allowed: false,
+                    reason: `General Bonus Quota: Stage limit reached! Already in ${counts.generalStageCount} of ${genStageLimit} allowed General Stage items.`,
+                    counts, limits
+                };
+            }
+            if (isGenNonStage && counts.generalNonStageCount >= genNonStageLimit) {
+                return {
+                    allowed: false,
+                    reason: `General Bonus Quota: Non-Stage limit reached! Already in ${counts.generalNonStageCount} of ${genNonStageLimit} allowed General Non-Stage items.`,
+                    counts, limits
+                };
+            }
+            return { allowed: true, isGeneralBonus: true, counts, limits };
+        }
+
+        // 4b. Group Programmes: Capped at student's max_group_items (Group items do NOT touch Stage/Non-Stage quota!)
+        if (RulesEngine.isGroup(newProgram)) {
+            if (counts.groupCount >= limits.max_group_items) {
+                return {
+                    allowed: false,
+                    reason: `${this.normalizeSection(member.section)} Group Limit Reached! Already in ${counts.groupCount} of ${limits.max_group_items} allowed group items.`,
+                    counts,
+                    limits
+                };
+            }
+            return {
+                allowed: true,
+                isGroup: true,
+                counts,
+                limits
+            };
+        }
+
+        // 4c. Non-quota or is_free_item programmes bypass individual Stage / Non-Stage quota limits (unless it is a solo speech item without explicit is_free_item)
+        const newProgName = (newProgram.name || '').toLowerCase();
+        const isSoloSpeechItem = (newProgName.includes('speech') || newProgName.includes('elocution') || newProgName.includes('debate') || newProgName.includes('prasangam') || newProgName.includes('prabhashanam')) && !RulesEngine.isGroup(newProgram);
+        if ((newProgram.is_free_item === true || newProgram.quota_type === 'non_quota') && (!isSoloSpeechItem || newProgram.is_free_item === true)) {
             return {
                 allowed: true,
                 isFreeItem: true,
@@ -350,25 +480,6 @@ const RulesEngine = {
                 isSpecial: true,
                 exempt: true,
                 reason: "Special Programme - Non-countable for individual limits (Team points only)",
-                counts,
-                limits
-            };
-        }
-
-        // 6. Public (Group) Programmes: Capped at Max 4 for Prime Zone and Max 4 for Core Zone
-        if (RulesEngine.isGroup(newProgram)) {
-            if (counts.groupCount >= limits.max_group_items) {
-                return {
-                    allowed: false,
-                    reason: `${this.normalizeSection(member.section)} Public Limit Reached! Already in ${counts.groupCount} of ${limits.max_group_items} allowed Public group items.`,
-                    counts,
-                    limits
-                };
-            }
-            return {
-                allowed: true,
-                isGroup: true,
-                isPublic: true,
                 counts,
                 limits
             };
@@ -538,9 +649,17 @@ const RulesEngine = {
     _cachedPointsScope: null,
 
     getActivePointsScope() {
+        // 1. Authoritative: Live database configuration from server (window.gFestConfig)
+        if (typeof window !== 'undefined' && window.gFestConfig && window.gFestConfig.team_points_scope && this.POINTS_SCOPES[window.gFestConfig.team_points_scope]) {
+            this._cachedPointsScope = window.gFestConfig.team_points_scope;
+            try { localStorage.setItem('FEST_POINTS_SCOPE', window.gFestConfig.team_points_scope); } catch (_) {}
+            return window.gFestConfig.team_points_scope;
+        }
+        // 2. In-memory runtime cache
         if (this._cachedPointsScope && this.POINTS_SCOPES[this._cachedPointsScope]) {
             return this._cachedPointsScope;
         }
+        // 3. Local device cache
         if (typeof localStorage !== 'undefined') {
             const saved = localStorage.getItem('FEST_POINTS_SCOPE');
             if (saved && this.POINTS_SCOPES[saved]) {
@@ -548,11 +667,8 @@ const RulesEngine = {
                 return saved;
             }
         }
-        if (typeof window !== 'undefined' && window.gFestConfig && window.gFestConfig.team_points_scope && this.POINTS_SCOPES[window.gFestConfig.team_points_scope]) {
-            this._cachedPointsScope = window.gFestConfig.team_points_scope;
-            return window.gFestConfig.team_points_scope;
-        }
-        return 'all_graded';
+        // 4. Authoritative festival official default: Top 3 Podium
+        return 'top3_only';
     },
 
     setActivePointsScope(scope) {
@@ -580,9 +696,17 @@ const RulesEngine = {
     _cachedScoringMode: null,
 
     getActiveScoringMode() {
+        // 1. Authoritative: Live database configuration from server (window.gFestConfig)
+        if (typeof window !== 'undefined' && window.gFestConfig && window.gFestConfig.scoring_mode && this.SCORING_MODES[window.gFestConfig.scoring_mode]) {
+            this._cachedScoringMode = window.gFestConfig.scoring_mode;
+            try { localStorage.setItem('FEST_SCORING_MODE', window.gFestConfig.scoring_mode); } catch (_) {}
+            return window.gFestConfig.scoring_mode;
+        }
+        // 2. In-memory runtime cache
         if (this._cachedScoringMode && this.SCORING_MODES[this._cachedScoringMode]) {
             return this._cachedScoringMode;
         }
+        // 3. Local device cache
         if (typeof localStorage !== 'undefined') {
             const saved = localStorage.getItem('FEST_SCORING_MODE');
             if (saved && this.SCORING_MODES[saved]) {
@@ -590,11 +714,8 @@ const RulesEngine = {
                 return saved;
             }
         }
-        if (typeof window !== 'undefined' && window.gFestConfig && window.gFestConfig.scoring_mode && this.SCORING_MODES[window.gFestConfig.scoring_mode]) {
-            this._cachedScoringMode = window.gFestConfig.scoring_mode;
-            return window.gFestConfig.scoring_mode;
-        }
-        return 'scale_100';
+        // 4. Authoritative festival official default: Art Alive Composite
+        return 'arts_alive_composite';
     },
 
     setActiveScoringMode(mode) {
@@ -627,10 +748,6 @@ const RulesEngine = {
     getCompositeGradeTier(program, cand = null) {
         if (this.isDigitalMagazine(program)) {
             return 'digital_magazine';
-        }
-        const isGrp = (program && this.isGroup(program)) || !!(cand && cand.reg && cand.reg._isGroupLot);
-        if (!isGrp) {
-            return '1';
         }
         const rawParts = String((program && (program.participants || program.max_team_entries || program.group_members_limit)) || '1').trim();
         const nums = rawParts.match(/\d+/g);
@@ -948,15 +1065,23 @@ const RulesEngine = {
         const mode = explicitMode || this.getActiveScoringMode();
         let regs = (allRegistrations || []).filter(r => r.program_id === program.id && r.status === 'confirmed');
         
-        // If Group Programme, de-duplicate / group registrations by team_id so members of the same team are evaluated as 1 entry
+        // If Group Programme, de-duplicate / group registrations by team_id and squad_code so squads of the same team are evaluated as distinct entries
         const isGroupProg = this.isGroup(program);
         if (isGroupProg) {
             const teamMap = new Map();
             regs.forEach(r => {
                 const mem = membersList.find(m => String(m.id) === String(r.member_id)) || {};
-                const teamId = mem.team_id ? String(mem.team_id) : (r.lot_code ? `lot_${r.lot_code}` : `solo_${r.id}`);
-                if (!teamMap.has(teamId)) teamMap.set(teamId, []);
-                teamMap.get(teamId).push(r);
+                const squadCode = String(r.squad_code || '1');
+                let groupKey = '';
+                if (r.lot_code && r.lot_code.trim()) {
+                    groupKey = `lot_${r.lot_code.trim().toUpperCase()}`;
+                } else if (mem.team_id) {
+                    groupKey = `team_${String(mem.team_id)}__sq_${squadCode}`;
+                } else {
+                    groupKey = `solo_${r.id}`;
+                }
+                if (!teamMap.has(groupKey)) teamMap.set(groupKey, []);
+                teamMap.get(groupKey).push(r);
             });
 
             const groupRegs = [];
@@ -1067,24 +1192,41 @@ const RulesEngine = {
             const teamMap = new Map();
             regs.forEach(r => {
                 const mem = membersList.find(m => String(m.id) === String(r.member_id)) || {};
-                const teamId = mem.team_id ? String(mem.team_id) : (r.lot_code ? `lot_${r.lot_code}` : `solo_${r.id}`);
-                if (!teamMap.has(teamId)) teamMap.set(teamId, []);
-                teamMap.get(teamId).push(r);
+                const squadCode = String(r.squad_code || '1');
+                let groupKey = '';
+                if (r.lot_code && r.lot_code.trim()) {
+                    groupKey = `lot_${r.lot_code.trim().toUpperCase()}`;
+                } else if (mem.team_id) {
+                    groupKey = `team_${String(mem.team_id)}__sq_${squadCode}`;
+                } else {
+                    groupKey = `solo_${r.id}`;
+                }
+                if (!teamMap.has(groupKey)) teamMap.set(groupKey, []);
+                teamMap.get(groupKey).push(r);
             });
 
             const groupRegs = [];
-            teamMap.forEach((teamRegs, teamId) => {
+            teamMap.forEach((teamRegs, groupKey) => {
                 const firstReg = teamRegs[0];
                 const siblingMems = teamRegs.map(sr => membersList.find(m => String(m.id) === String(sr.member_id)) || {});
                 const firstMem = siblingMems[0] || {};
                 const firstTeam = teamsList.find(t => String(t.id) === String(firstMem.team_id)) || {};
+                const squadCode = String(firstReg.squad_code || '1');
 
+                firstReg.squad_code = squadCode;
                 firstReg._isGroupLot = true;
                 firstReg._siblingRegs = teamRegs;
                 firstReg._siblingMems = siblingMems;
                 firstReg._combinedChestNos = siblingMems.map(m => m.chest_number).filter(Boolean).join(', ');
                 firstReg._combinedNames = siblingMems.map(m => m.name).filter(Boolean).join(', ');
-                firstReg._teamName = firstTeam.name || 'Group Team';
+
+                const maxSquads = this.getProgramMaxSquads ? this.getProgramMaxSquads(program) : (program.max_squads || 1);
+                const baseTeamName = firstTeam.name || 'Group Team';
+                if (maxSquads > 1 || squadCode !== '1') {
+                    firstReg._teamName = `${baseTeamName} (Squad ${squadCode})`;
+                } else {
+                    firstReg._teamName = baseTeamName;
+                }
                 groupRegs.push(firstReg);
             });
             regs = groupRegs;
@@ -1119,7 +1261,8 @@ const RulesEngine = {
 
         // Determine if program tie resolution is actively set in program metadata
         const resolution = program.tie_resolution || null;
-        const isResolutionActive = resolution && (resolution.status === 'resolved' || resolution.resolved === true);
+        const isResolutionActive = resolution && (resolution.status === 'resolved' || resolution.resolved === true || resolution.mode === 'manual' || resolution.mode === 'joint');
+        const resRanks = resolution ? (resolution.ranks || resolution.resolvedRanks || null) : null;
 
         candidates.sort((a, b) => {
             // Absent candidates always sorted to the bottom
@@ -1144,9 +1287,9 @@ const RulesEngine = {
             if (Math.abs(b.rawAvg - a.rawAvg) > 0.0001) return b.rawAvg - a.rawAvg;
 
             // If true score tie and explicit resolution ranks are assigned, order by assigned rank
-            if (isResolutionActive && resolution && resolution.ranks) {
-                const rankA = resolution.ranks[a.reg.id] !== undefined ? resolution.ranks[a.reg.id] : 999;
-                const rankB = resolution.ranks[b.reg.id] !== undefined ? resolution.ranks[b.reg.id] : 999;
+            if (isResolutionActive && resRanks) {
+                const rankA = resRanks[a.reg.id] !== undefined ? resRanks[a.reg.id] : 999;
+                const rankB = resRanks[b.reg.id] !== undefined ? resRanks[b.reg.id] : 999;
                 if (rankA !== rankB) return rankA - rankB;
             }
             return 0;
@@ -1193,9 +1336,9 @@ const RulesEngine = {
             if (isResolutionActive) {
                 const checkIds = [cand.reg.id];
                 if (cand.reg._siblingRegs) cand.reg._siblingRegs.forEach(sr => checkIds.push(sr.id));
-                if (resolution.ranks) {
+                if (resRanks) {
                     for (const cid of checkIds) {
-                        if (resolution.ranks[cid] !== undefined) { assignedResRank = resolution.ranks[cid]; break; }
+                        if (resRanks[cid] !== undefined) { assignedResRank = resRanks[cid]; break; }
                     }
                 }
                 if (assignedResRank === undefined && resolution.jointRanks) {

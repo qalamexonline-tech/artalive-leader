@@ -302,6 +302,8 @@ async function handleLeaderDirectLogin(e) {
 
             showToast(`Welcome Leader (${matchedTeam.name})!`, "success");
 
+            leaderAppInitialized = false;
+
             await initLeaderApp();
 
             if (btn) {
@@ -345,6 +347,7 @@ async function handleLeaderDirectLogin(e) {
 }
 
 window.handleLeaderDirectLogin = handleLeaderDirectLogin;
+window.handleLeaderLogin = handleLeaderDirectLogin;
 
 
 
@@ -561,7 +564,82 @@ let lDraftLastSaved = null;
 
 let lDraftSubmitted = false;
 
+window.currentActiveSquad = '1';
 
+function getProgramMaxSquads(prog) {
+    if (!prog) return 1;
+    // Squads strictly only apply to Group events. Solo events (participants === 1) never have squads!
+    const isGroup = (typeof RulesEngine !== 'undefined' && typeof RulesEngine.isGroup === 'function') 
+        ? RulesEngine.isGroup(prog) 
+        : (prog.is_group || (prog.participants && parseInt(prog.participants, 10) > 1));
+    if (!isGroup) return 1;
+    if (prog.max_squads && parseInt(prog.max_squads, 10) > 0) {
+        return parseInt(prog.max_squads, 10);
+    }
+    const sr = prog.special_rules || '';
+    const match = sr.match(/\[squads:(\d+)\]/i);
+    if (match && match[1]) {
+        return parseInt(match[1], 10) || 1;
+    }
+    if (typeof FestDB !== 'undefined' && typeof FestDB.getMaxSquadsMap === 'function') {
+        const map = FestDB.getMaxSquadsMap();
+        if (map[prog.id]) return parseInt(map[prog.id], 10) || 1;
+        if (prog.code && map[prog.code]) return parseInt(map[prog.code], 10) || 1;
+    }
+    if (typeof localStorage !== 'undefined') {
+        try {
+            const map = JSON.parse(localStorage.getItem('FEST_MAX_SQUADS_MAP') || '{}');
+            if (map[prog.id]) return parseInt(map[prog.id], 10) || 1;
+            if (prog.code && map[prog.code]) return parseInt(map[prog.code], 10) || 1;
+        } catch (_) {}
+    }
+    return 1;
+}
+
+function getDraftMembersForSquad(progId, squadCode = '1') {
+    const raw = lDraftRegistrations[progId];
+    if (!raw) return [];
+    if (Array.isArray(raw)) {
+        return String(squadCode) === '1' ? raw : [];
+    }
+    if (typeof raw === 'object' && raw !== null) {
+        return Array.isArray(raw[String(squadCode)]) ? raw[String(squadCode)] : [];
+    }
+    return [];
+}
+
+function getAllDraftMembersForProg(progId) {
+    const raw = lDraftRegistrations[progId];
+    if (!raw) return [];
+    if (Array.isArray(raw)) return raw;
+    if (typeof raw === 'object' && raw !== null) {
+        const all = [];
+        Object.values(raw).forEach(arr => {
+            if (Array.isArray(arr)) all.push(...arr);
+        });
+        return Array.from(new Set(all));
+    }
+    return [];
+}
+
+function setDraftMembersForSquad(progId, squadCode = '1', memberIds = []) {
+    const prog = (lPrograms || []).find(p => String(p.id) === String(progId));
+    const maxSquads = getProgramMaxSquads(prog);
+    const cleanIds = Array.from(new Set(memberIds.map(String)));
+    
+    if (maxSquads <= 1) {
+        lDraftRegistrations[progId] = cleanIds;
+    } else {
+        let currentObj = lDraftRegistrations[progId];
+        if (Array.isArray(currentObj)) {
+            currentObj = { "1": currentObj };
+        } else if (!currentObj || typeof currentObj !== 'object') {
+            currentObj = {};
+        }
+        currentObj[String(squadCode)] = cleanIds;
+        lDraftRegistrations[progId] = currentObj;
+    }
+}
 
 if (typeof escapeHtml !== 'function') {
 
@@ -626,21 +704,24 @@ function syncLockedProgramsToDraft() {
     const lockedPrograms = (lPrograms || []).filter(p => isProgramRegistrationLocked(p));
 
     lockedPrograms.forEach(prog => {
-
         const strProgId = String(prog.id);
-
         const teamRegs = lAllRegistrations.filter(r => 
-
             String(r.program_id) === strProgId && 
-
             r.status !== 'cancelled' &&
-
             myTeamMemberIds.has(String(r.member_id))
-
         );
-
-        lDraftRegistrations[strProgId] = Array.from(new Set(teamRegs.map(r => String(r.member_id))));
-
+        const maxSquads = getProgramMaxSquads(prog);
+        if (maxSquads > 1) {
+            const squadObj = {};
+            teamRegs.forEach(r => {
+                const sCode = String(r.squad_code || '1');
+                if (!squadObj[sCode]) squadObj[sCode] = [];
+                squadObj[sCode].push(String(r.member_id));
+            });
+            lDraftRegistrations[strProgId] = squadObj;
+        } else {
+            lDraftRegistrations[strProgId] = Array.from(new Set(teamRegs.map(r => String(r.member_id))));
+        }
     });
 
 }
@@ -692,91 +773,100 @@ function loadTeamDraft(forceFromDb = false) {
                     const entries = parsed.entries || {};
 
                     let localCount = 0;
-
-                    Object.values(entries).forEach(ids => {
-
-                        if (Array.isArray(ids)) localCount += ids.length;
-
+                    Object.values(entries).forEach(val => {
+                        if (Array.isArray(val)) localCount += val.length;
+                        else if (typeof val === 'object' && val !== null) {
+                            Object.values(val).forEach(arr => {
+                                if (Array.isArray(arr)) localCount += arr.length;
+                            });
+                        }
                     });
 
-
-
                     // Cross-device sync check: If the central database has more registered entries
-
                     // than this device's local draft (e.g. roster was filled on another PC/device),
-
                     // discard the stale local draft and pull the authoritative cloud data!
-
                     if (myTeamRegs.length > 0 && localCount < myTeamRegs.length) {
-
                         console.log(`[SYNC] Central DB has ${myTeamRegs.length} entries but local device draft only has ${localCount}. Auto-syncing from cloud database.`);
-
                     } else {
-
                         lDraftRegistrations = {};
-
-                        Object.entries(entries).forEach(([pid, ids]) => {
-
-                            if (Array.isArray(ids)) {
-
-                                lDraftRegistrations[String(pid)] = Array.from(new Set(ids.map(String)));
-
+                        let draftPurged = false;
+                        Object.entries(entries).forEach(([pid, val]) => {
+                            // Only restore programme IDs that actually exist in the active lPrograms array
+                            if (lPrograms && lPrograms.length > 0 && !(lPrograms || []).some(p => String(p.id) === String(pid))) {
+                                draftPurged = true;
+                                return;
                             }
+                            const validMemSet = (lTeamMembers && lTeamMembers.length > 0) ? new Set(lTeamMembers.map(m => String(m.id))) : null;
 
+                            if (Array.isArray(val)) {
+                                let filteredIds = val.map(String);
+                                if (validMemSet) {
+                                    const beforeLen = filteredIds.length;
+                                    filteredIds = filteredIds.filter(mid => validMemSet.has(mid));
+                                    if (filteredIds.length !== beforeLen) draftPurged = true;
+                                }
+                                if (filteredIds.length > 0) {
+                                    lDraftRegistrations[String(pid)] = Array.from(new Set(filteredIds));
+                                }
+                            } else if (typeof val === 'object' && val !== null) {
+                                const squadObj = {};
+                                let hasAny = false;
+                                Object.entries(val).forEach(([sCode, sIds]) => {
+                                    if (!Array.isArray(sIds)) return;
+                                    let filteredIds = sIds.map(String);
+                                    if (validMemSet) {
+                                        const beforeLen = filteredIds.length;
+                                        filteredIds = filteredIds.filter(mid => validMemSet.has(mid));
+                                        if (filteredIds.length !== beforeLen) draftPurged = true;
+                                    }
+                                    if (filteredIds.length > 0) {
+                                        squadObj[String(sCode)] = Array.from(new Set(filteredIds));
+                                        hasAny = true;
+                                    }
+                                });
+                                if (hasAny) {
+                                    lDraftRegistrations[String(pid)] = squadObj;
+                                }
+                            }
                         });
+                        if (draftPurged) {
+                            saveTeamDraft();
+                        }
 
                         lDraftLastSaved = parsed.lastSaved || null;
-
                         lDraftSubmitted = !!parsed.isSubmitted;
-
                         lDraftUserModified = !!parsed.userModified;
 
                         syncLockedProgramsToDraft();
-
                         updateDraftSaveTimeIndicator();
-
                         return;
-
                     }
-
                 }
-
             }
-
         } catch (e) {
-
             console.warn('Failed to parse leader draft from localStorage:', e);
-
         }
-
     }
 
-
-
     // Default initialization or Cloud Sync: populate from DB registrations for this team
-
     lDraftRegistrations = {};
-
     lDraftUserModified = false;
-
     myTeamRegs.forEach(r => {
-
         const pId = String(r.program_id);
-
         const mId = String(r.member_id);
-
-        if (!lDraftRegistrations[pId]) {
-
-            lDraftRegistrations[pId] = [];
-
+        const prog = (lPrograms || []).find(p => String(p.id) === pId);
+        const maxSquads = getProgramMaxSquads(prog);
+        const sCode = String(r.squad_code || '1');
+        if (maxSquads > 1) {
+            if (!lDraftRegistrations[pId] || typeof lDraftRegistrations[pId] !== 'object' || Array.isArray(lDraftRegistrations[pId])) {
+                lDraftRegistrations[pId] = {};
+            }
+            if (!lDraftRegistrations[pId][sCode]) lDraftRegistrations[pId][sCode] = [];
+            if (!lDraftRegistrations[pId][sCode].includes(mId)) lDraftRegistrations[pId][sCode].push(mId);
+        } else {
+            if (!lDraftRegistrations[pId]) lDraftRegistrations[pId] = [];
+            if (!lDraftRegistrations[pId].includes(mId)) lDraftRegistrations[pId].push(mId);
         }
-
-        if (!lDraftRegistrations[pId].includes(mId)) {
-
-            lDraftRegistrations[pId].push(mId);
-
-        }
-
     });
 
     syncLockedProgramsToDraft();
@@ -955,43 +1045,44 @@ function getEffectiveRegistrations(excludeProgId = null) {
 
         const strProgId = String(progId);
 
+        // Only synthesize draft entries for programs that actually exist in the database
+        if (lPrograms && lPrograms.length > 0 && !(lPrograms || []).some(p => String(p.id) === strProgId)) {
+            return;
+        }
+
         if (strExcludeProgId && strProgId === strExcludeProgId) {
 
             return; // Skip this programme when evaluating candidate eligibility for it
 
         }
 
+        const squadEntries = [];
         if (Array.isArray(memIds)) {
-
             const uniqueMemIds = Array.from(new Set(memIds.map(String)));
-
-            uniqueMemIds.forEach(memId => {
-
-                const existing = (lAllRegistrations || []).find(r => 
-
-                    String(r.program_id) === strProgId && String(r.member_id) === memId
-
-                );
-
-                teamDraftRegs.push({
-
-                    id: existing ? existing.id : `draft_${strProgId}_${memId}`,
-
-                    program_id: strProgId,
-
-                    member_id: memId,
-
-                    team_id: session.teamId,
-
-                    status: existing ? existing.status : 'pending',
-
-                    created_at: existing ? existing.created_at : new Date().toISOString()
-
-                });
-
+            uniqueMemIds.forEach(memId => squadEntries.push({ memId, squadCode: '1' }));
+        } else if (typeof memIds === 'object' && memIds !== null) {
+            Object.entries(memIds).forEach(([sCode, sMemIds]) => {
+                if (Array.isArray(sMemIds)) {
+                    const uniqueMemIds = Array.from(new Set(sMemIds.map(String)));
+                    uniqueMemIds.forEach(memId => squadEntries.push({ memId, squadCode: String(sCode) }));
+                }
             });
-
         }
+
+        squadEntries.forEach(({ memId, squadCode }) => {
+            const existing = (lAllRegistrations || []).find(r => 
+                String(r.program_id) === strProgId && String(r.member_id) === memId
+            );
+            teamDraftRegs.push({
+                id: existing ? existing.id : `draft_${strProgId}_${memId}_${squadCode}`,
+                program_id: strProgId,
+                member_id: memId,
+                squad_code: squadCode,
+                team_id: session.teamId,
+                status: existing ? existing.status : 'pending',
+                created_at: existing ? existing.created_at : new Date().toISOString()
+            });
+        });
 
     });
 
@@ -1016,27 +1107,17 @@ function updateLiveDraftMetrics() {
 
 
     // Drafted programmes (where this team has selected participants)
-
     const draftedProgIds = Object.keys(lDraftRegistrations).filter(pid => {
-
-        const mems = lDraftRegistrations[pid];
-
-        return Array.isArray(mems) && mems.length > 0;
-
+        const mems = getAllDraftMembersForProg(pid);
+        return mems.length > 0 && (lPrograms || []).some(p => String(p.id) === String(pid));
     });
 
     const draftedProgsCount = draftedProgIds.length;
-
     const draftPercent = totalProgs > 0 ? Math.round((draftedProgsCount / totalProgs) * 100) : 0;
 
-
-
     let totalEntriesCount = 0;
-
     draftedProgIds.forEach(pid => {
-
-        totalEntriesCount += lDraftRegistrations[pid].length;
-
+        totalEntriesCount += getAllDraftMembersForProg(pid).length;
     });
 
 
@@ -1678,25 +1759,16 @@ function renderFullRosterAudit() {
 
 
     const draftedProgIds = Object.keys(lDraftRegistrations).filter(pid => {
-
-        const mems = lDraftRegistrations[pid];
-
-        return Array.isArray(mems) && mems.length > 0;
-
+        const mems = getAllDraftMembersForProg(pid);
+        return mems.length > 0 && (lPrograms || []).some(p => String(p.id) === String(pid));
     });
 
     const draftedProgsCount = draftedProgIds.length;
-
     const progPercent = totalProgs > 0 ? Math.round((draftedProgsCount / totalProgs) * 100) : 0;
 
-
-
     let totalEntriesCount = 0;
-
     draftedProgIds.forEach(pid => {
-
-        totalEntriesCount += lDraftRegistrations[pid].length;
-
+        totalEntriesCount += getAllDraftMembersForProg(pid).length;
     });
 
 
@@ -2212,13 +2284,20 @@ function renderFullRosterAudit() {
 async function confirmBatchSubmission() {
 
     const entries = [];
+    let purged = false;
 
     Object.entries(lDraftRegistrations).forEach(([progId, memIds]) => {
 
-        const prog = (lPrograms || []).find(p => p.id === progId);
+        const prog = (lPrograms || []).find(p => String(p.id) === String(progId));
+
+        // Auto-purge deleted programme IDs from local storage so they never trigger 23503 foreign key violation
+        if (!prog) {
+            delete lDraftRegistrations[progId];
+            purged = true;
+            return;
+        }
 
         // Exclude locked programs from batch re-submission so their existing database records (with lots, scores, etc.) remain untouched!
-
         if (isProgramRegistrationLocked(prog)) {
 
             return;
@@ -2226,20 +2305,51 @@ async function confirmBatchSubmission() {
         }
 
         if (Array.isArray(memIds)) {
-
+            const validMemIds = [];
             memIds.forEach(memId => {
-
-                entries.push({ programId: progId, memberId: memId });
-
+                // Verify candidate exists in team roster so deleted candidates don't trigger member foreign key violation
+                const mem = (lTeamMembers || []).find(m => String(m.id) === String(memId));
+                if (!mem) {
+                    purged = true;
+                    return;
+                }
+                validMemIds.push(mem.id);
+                entries.push({ programId: prog.id, memberId: mem.id, squadCode: '1' });
             });
-
+            lDraftRegistrations[progId] = validMemIds;
+        } else if (typeof memIds === 'object' && memIds !== null) {
+            const validSquadObj = {};
+            Object.entries(memIds).forEach(([sCode, sMemIds]) => {
+                if (!Array.isArray(sMemIds)) return;
+                const validIds = [];
+                sMemIds.forEach(memId => {
+                    const mem = (lTeamMembers || []).find(m => String(m.id) === String(memId));
+                    if (!mem) {
+                        purged = true;
+                        return;
+                    }
+                    validIds.push(mem.id);
+                    entries.push({ programId: prog.id, memberId: mem.id, squadCode: String(sCode) });
+                });
+                if (validIds.length > 0) validSquadObj[String(sCode)] = validIds;
+            });
+            lDraftRegistrations[progId] = validSquadObj;
         }
 
     });
 
+    if (purged) {
+        saveTeamDraft();
+        updateLiveDraftMetrics();
+    }
 
-
-    const hasAnyDrafts = Object.values(lDraftRegistrations).some(ids => Array.isArray(ids) && ids.length > 0);
+    const hasAnyDrafts = Object.values(lDraftRegistrations).some(val => {
+        if (Array.isArray(val)) return val.length > 0;
+        if (typeof val === 'object' && val !== null) {
+            return Object.values(val).some(arr => Array.isArray(arr) && arr.length > 0);
+        }
+        return false;
+    });
 
     if (!hasAnyDrafts && entries.length === 0) {
 
@@ -3210,6 +3320,18 @@ function logout() {
     try { localStorage.removeItem('FEST_LEADER_SAVED_SESSION'); } catch (_) {}
 
     session = {};
+    leaderAppInitialized = false;
+    currentProgram = null;
+    window.currentActiveSquad = '1';
+    if (selectedMemberIds && typeof selectedMemberIds.clear === 'function') {
+        selectedMemberIds.clear();
+    }
+    lDraftRegistrations = {};
+    lTeamMembers = [];
+    lPrograms = [];
+    lAllRegistrations = [];
+    lRules = [];
+    lScores = [];
 
     showLeaderLoginOverlay();
 
@@ -3831,7 +3953,7 @@ async function loadLeaderData(fullReload = true) {
 
             FestDB.getScoringMode(),
 
-            FestDB.getPointsScope ? FestDB.getPointsScope() : Promise.resolve('all_graded')
+            FestDB.getPointsScope ? FestDB.getPointsScope() : Promise.resolve('top3_only')
 
         ]);
 
@@ -5631,62 +5753,38 @@ window.handleProgramSelect = function(prog) {
 
 
 
+    if (!window.currentActiveSquad) window.currentActiveSquad = '1';
+    const maxSquads = getProgramMaxSquads(currentProgram);
+
     // Load drafted candidate IDs for this programme (or auto-select revision requests)
-
     if (isProgramRegistrationLocked(currentProgram)) {
-
         // For locked programs, nominations are permanently fixed from confirmed database registrations
-
         const lockedRegs = (lAllRegistrations || []).filter(r => 
-
             String(r.program_id) === String(currentProgram.id) &&
-
             r.status !== 'cancelled' &&
-
             lTeamMembers.some(m => String(m.id) === String(r.member_id))
-
         );
-
         selectedMemberIds.clear();
-
         lockedRegs.forEach(r => selectedMemberIds.add(String(r.member_id)));
-
-        lDraftRegistrations[currentProgram.id] = Array.from(selectedMemberIds);
-
+        setDraftMembersForSquad(currentProgram.id, window.currentActiveSquad, Array.from(selectedMemberIds));
     } else {
-
-        const draftedMemIds = (lDraftRegistrations && lDraftRegistrations[currentProgram.id]) ? lDraftRegistrations[currentProgram.id] : null;
-
-        if (Array.isArray(draftedMemIds)) {
-
+        const draftedMemIds = getDraftMembersForSquad(currentProgram.id, window.currentActiveSquad);
+        selectedMemberIds.clear();
+        if (draftedMemIds && draftedMemIds.length > 0) {
             draftedMemIds.forEach(id => selectedMemberIds.add(String(id)));
-
         } else {
-
             // Auto-select members undergoing revision for this programme so leader can easily resubmit or swap (first time visiting)
-
             const revRegs = (lAllRegistrations || []).filter(r => 
-
                 String(r.program_id) === String(currentProgram.id) &&
-
                 r.status === 'revision_requested' &&
-
                 lTeamMembers.some(m => String(m.id) === String(r.member_id))
-
             );
-
             revRegs.forEach(r => selectedMemberIds.add(String(r.member_id)));
-
             if (selectedMemberIds.size > 0) {
-
-                lDraftRegistrations[currentProgram.id] = Array.from(selectedMemberIds);
-
+                setDraftMembersForSquad(currentProgram.id, window.currentActiveSquad, Array.from(selectedMemberIds));
                 saveTeamDraft();
-
             }
-
         }
-
     }
 
 
@@ -5711,22 +5809,16 @@ window.handleProgramSelect = function(prog) {
 
 
 
-    let typeBadge = `<span class="badge ${currentProgram.type === 'Stage' ? 'badge-blue' : 'badge-amber'} fs-12">${currentProgram.type || 'Stage'}</span>`;
+    let typeBadge = `<span class="badge ${currentProgram.type === 'Stage' ? 'badge-blue' : 'badge-amber'}" style="height: 22px; line-height: 20px; font-size: 11px; font-weight: 600; padding: 0 8px; border-radius: 5px; border: 1px solid rgba(0,0,0,0.08); display: inline-flex; align-items: center;">${escapeHtml(currentProgram.type || 'Stage')}</span>`;
 
     let quotaNote = '';
-
-    if (isGen) {
-
-        quotaNote = '<span class="badge badge-teal fs-12"><i class="fas fa-globe mr-1"></i> General (Quota Free)</span>';
-
+    const isQuotaFree = currentProgram.quota_type === 'non_quota' || currentProgram.is_free_item === true;
+    if (isGrp) {
+        quotaNote = `<span class="badge badge-blue" style="height: 22px; line-height: 20px; font-size: 11px; font-weight: 600; padding: 0 8px; border-radius: 5px; border: 1px solid rgba(59,130,246,0.3); display: inline-flex; align-items: center;"><i class="fas fa-users mr-1"></i> Group (Max ${maxEntries})</span>`;
+    } else if (isQuotaFree) {
+        quotaNote = '<span class="badge badge-teal" style="height: 22px; line-height: 20px; font-size: 11px; font-weight: 600; padding: 0 8px; border-radius: 5px; border: 1px solid rgba(20,184,166,0.3); display: inline-flex; align-items: center;"><i class="fas fa-feather-alt mr-1"></i> Quota Free</span>';
     } else if (isSpec) {
-
-        quotaNote = '<span class="badge badge-violet fs-12"><i class="fas fa-star mr-1"></i> Special (Quota Free)</span>';
-
-    } else if (isGrp) {
-
-        quotaNote = '<span class="badge badge-blue fs-12"><i class="fas fa-users mr-1"></i> Group Item (Max 4)</span>';
-
+        quotaNote = '<span class="badge badge-violet" style="height: 22px; line-height: 20px; font-size: 11px; font-weight: 600; padding: 0 8px; border-radius: 5px; border: 1px solid rgba(139,92,246,0.3); display: inline-flex; align-items: center;"><i class="fas fa-star mr-1"></i> Special</span>';
     }
 
 
@@ -5927,88 +6019,52 @@ window.handleProgramSelect = function(prog) {
 
 
 
-    let guidanceInnerHtml = '';
-
-    if (currentProgram.competition_method) guidanceInnerHtml += `<div class="method-tag mt-2" dir="auto"><i class="fas fa-bullseye mr-1"></i> <b>Method:</b> <bdi dir="auto">${escapeHtml(currentProgram.competition_method)}</bdi></div>`;
-
-    if (currentProgram.topics) guidanceInnerHtml += `<div class="fs-12 text-muted mt-2 multilingual-text"><i class="fas fa-lightbulb text-amber mr-1"></i> <b>Topics:</b> ${renderMultilingualList(currentProgram.topics)}</div>`;
-
-    if (currentProgram.special_rules) guidanceInnerHtml += `<div class="fs-12 text-muted mt-1 multilingual-text"><i class="fas fa-exclamation-triangle text-amber mr-1"></i> <b>Special Rules:</b> ${renderMultilingualList(currentProgram.special_rules)}</div>`;
-
-    let guidanceHtml = '';
-
-    if (guidanceInnerHtml) {
-
-        guidanceHtml = `
-
-            <button type="button" class="reg-guidance-toggle" onclick="toggleRegGuidance(this)">
-
-                <i class="fas fa-book-open"></i> <span>Method, Topics &amp; Rules</span> <i class="fas fa-chevron-down"></i>
-
+    const hasGuidance = !!(currentProgram.competition_method || currentProgram.topics || currentProgram.special_rules);
+    let guidanceBtn = '';
+    let guidanceDrawerHtml = '';
+    if (hasGuidance) {
+        guidanceBtn = `
+            <button type="button" id="btnToggleProgGuidance" class="btn btn-xs" onclick="toggleProgGuidanceDrawer()" style="height: 22px; line-height: 20px; font-size: 11px; font-weight: 600; padding: 0 8px; border-radius: 5px; border: 1px solid #d97706; background: #fffbeb; color: #b45309; display: inline-flex; align-items: center; gap: 4px; cursor: pointer;">
+                <i class="fas fa-bullseye"></i> <span>Method &amp; Rules</span> <i id="iconToggleProgGuidance" class="fas fa-chevron-down" style="font-size: 9px;"></i>
             </button>
-
-            <div class="reg-guidance-collapse">${guidanceInnerHtml}</div>
-
         `;
-
+        guidanceDrawerHtml = `
+            <div id="progGuidanceBox" style="display: none; margin-top: 8px; padding: 8px 12px; border-radius: 8px; background: #fffdf5; border: 1px dashed #f59e0b;">
+                ${currentProgram.competition_method ? `<div class="method-tag" dir="auto" style="font-size: 11px; line-height: 1.4;"><i class="fas fa-bullseye text-amber mr-1"></i> <b>Method:</b> <bdi dir="auto">${escapeHtml(currentProgram.competition_method)}</bdi></div>` : ''}
+                ${currentProgram.topics ? `<div class="fs-11 text-muted mt-1 multilingual-text" style="font-size: 11px; line-height: 1.4;"><i class="fas fa-lightbulb text-amber mr-1"></i> <b>Topics:</b> ${renderMultilingualList(currentProgram.topics)}</div>` : ''}
+                ${currentProgram.special_rules ? `<div class="fs-11 text-muted mt-1 multilingual-text" style="font-size: 11px; line-height: 1.4;"><i class="fas fa-exclamation-triangle text-amber mr-1"></i> <b>Special Rules:</b> ${renderMultilingualList(currentProgram.special_rules.replace(/\[squads:\d+\]/gi, '').trim())}</div>` : ''}
+            </div>
+        `;
     }
 
-
-
     const progHeaderContent = `
-
-        <div class="selected-prog-header-wrapper" style="padding: 14px 16px;">
-
-            <div class="flex between items-c gap-2 mb-2">
-
-                <div class="flex items-c gap-1-5 min-w-0">
-
-                    <button type="button" class="btn btn-xs btn-outline hide-desktop flex-shrink-0" onclick="switchRegStudioMobileView('progs')" title="Back to Syllabus list" style="padding: 5px 10px; font-size: 11px; font-weight: 700; border-radius: 8px; display: inline-flex; align-items: center; gap: 4px;">
-
+        <div class="selected-prog-header-wrapper" style="padding: 10px 14px; border-bottom: 1px solid var(--border); background: var(--bg-surface, #fff);">
+            <div style="display: flex; justify-content: space-between; align-items: center; min-height: 28px; gap: 8px;">
+                <div style="display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1;">
+                    <button type="button" class="btn btn-xs btn-outline hide-desktop flex-shrink-0" onclick="switchRegStudioMobileView('progs')" title="Back to Syllabus list" style="padding: 3px 8px; font-size: 11px; font-weight: 700; border-radius: 6px; display: inline-flex; align-items: center; gap: 4px; height: 24px;">
                         <i class="fas fa-arrow-left"></i> Syllabus
-
                     </button>
-
-                    ${currentProgram.code ? `<span class="reg-code-badge flex-shrink-0" style="font-size: 12px; font-weight: 700; padding: 2px 8px; border-radius: 6px;">${escapeHtml(currentProgram.code)}</span>` : ''}
-
+                    ${currentProgram.code ? `<span class="reg-code-badge flex-shrink-0" style="font-size: 11px; font-weight: 800; padding: 2px 7px; border-radius: 6px; line-height: 18px; height: 22px; display: inline-flex; align-items: center;">${escapeHtml(currentProgram.code)}</span>` : ''}
+                    <h2 class="font-800 text-0 m-0 selected-prog-title" style="letter-spacing: -0.01em; font-size: 15px; line-height: 22px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: inline-block;"><bdi dir="auto">${escapeHtml(currentProgram.name)}</bdi></h2>
                 </div>
-
-                <div class="flex items-c gap-2 flex-shrink-0" id="selectedProgramSlotPillContainer">
-
+                <div class="flex items-c gap-1 flex-shrink-0" id="selectedProgramSlotPillContainer">
                     ${slotPill}
-
                 </div>
-
             </div>
 
-
-
-            <h2 class="font-800 text-0 m-0 mb-1-5 selected-prog-title" style="letter-spacing: -0.02em; font-size: 17px; line-height: 1.25;"><bdi dir="auto">${escapeHtml(currentProgram.name)}</bdi></h2>
-
-
-
-            <div class="flex items-c gap-1-5 wrap fs-11 text-muted selected-prog-meta-strip">
-
-                <span class="badge badge-neutral fs-10 font-700">${escapeHtml((typeof RulesEngine !== 'undefined' && RulesEngine.normalizeSection) ? RulesEngine.normalizeSection(currentProgram.section) : (currentProgram.section || 'General').replace(/Core Zone|Core/gi, 'Junior').replace(/Prime Zone|Prime/gi, 'Senior').replace(/Public Zone|Public/gi, 'General'))}</span>
-
+            <div class="flex items-c gap-1-5 wrap selected-prog-meta-strip" style="margin-top: 6px; min-height: 22px;">
+                <span class="badge badge-neutral" style="height: 22px; line-height: 20px; font-size: 11px; font-weight: 700; padding: 0 8px; border: 1px solid var(--border); border-radius: 5px; display: inline-flex; align-items: center;">${escapeHtml((typeof RulesEngine !== 'undefined' && RulesEngine.normalizeSection) ? RulesEngine.normalizeSection(currentProgram.section) : (currentProgram.section || 'General').replace(/Core Zone|Core/gi, 'Junior').replace(/Prime Zone|Prime/gi, 'Senior').replace(/Public Zone|Public/gi, 'General'))}</span>
                 ${typeBadge}
-
                 ${quotaNote ? quotaNote : ''}
-
-                <span class="selected-prog-meta-item"><i class="fas fa-map-marker-alt text-red mr-1"></i> ${escapeHtml(currentProgram.venue || 'Main Stage')}</span>
-
-                ${currentProgram.std_time_minutes ? `<span class="selected-prog-meta-item"><i class="fas fa-clock mr-1"></i> ${escapeHtml(currentProgram.std_time_minutes)}m</span>` : ''}
-
+                <span class="selected-prog-meta-item" style="height: 22px; line-height: 20px; font-size: 11px; padding: 0 8px; border: 1px solid var(--border); border-radius: 5px; display: inline-flex; align-items: center; background: var(--bg-hover, rgba(0,0,0,0.02));"><i class="fas fa-map-marker-alt text-red mr-1"></i> ${escapeHtml(currentProgram.venue || 'Main Stage')}</span>
+                ${currentProgram.std_time_minutes ? `<span class="selected-prog-meta-item" style="height: 22px; line-height: 20px; font-size: 11px; padding: 0 8px; border: 1px solid var(--border); border-radius: 5px; display: inline-flex; align-items: center; background: var(--bg-hover, rgba(0,0,0,0.02));"><i class="fas fa-clock mr-1 text-muted"></i> ${escapeHtml(currentProgram.std_time_minutes)}m</span>` : ''}
+                ${guidanceBtn}
             </div>
 
-
-
-            ${guidanceHtml}
-
+            ${guidanceDrawerHtml}
             ${subAlert}
-
+            ${renderSquadSwitcherHtml(currentProgram)}
         </div>
-
     `;
 
 
@@ -6097,7 +6153,110 @@ window.handleProgramSelect = function(prog) {
 
 };
 
+function renderSquadSwitcherHtml(prog) {
+    if (!prog) return '';
+    const maxSquads = getProgramMaxSquads(prog);
+    if (maxSquads <= 1) return '';
 
+    const rawDraft = lDraftRegistrations[prog.id];
+    let squadMap = {};
+    if (rawDraft && typeof rawDraft === 'object' && !Array.isArray(rawDraft)) {
+        squadMap = rawDraft;
+    } else if (Array.isArray(rawDraft)) {
+        squadMap = { "1": rawDraft };
+    }
+
+    const existingSquadKeys = Object.keys(squadMap);
+    const squadSet = new Set(['1', ...existingSquadKeys]);
+    if (window.currentActiveSquad) squadSet.add(String(window.currentActiveSquad));
+    const sortedSquads = Array.from(squadSet).sort((a, b) => parseInt(a, 10) - parseInt(b, 10));
+
+    const maxEntries = prog.max_team_entries || prog.participants || 1;
+
+    let tabsHtml = sortedSquads.map(sqCode => {
+        const isActive = String(window.currentActiveSquad) === String(sqCode);
+        const count = (squadMap[sqCode] || []).length;
+        const isFull = count >= maxEntries;
+        const removeBtn = (sortedSquads.length > 1 && parseInt(sqCode, 10) > 1 && !isProgramRegistrationLocked(prog)) 
+            ? `<span onclick="handleRemoveSquad('${prog.id}', '${sqCode}'); event.stopPropagation();" title="Remove Squad ${sqCode}" style="margin-left:5px; cursor:pointer; font-size:13px; line-height:1; opacity:0.8;">&times;</span>` 
+            : '';
+        return `
+            <button type="button" class="squad-tab-btn ${isActive ? 'active' : ''}" onclick="handleSwitchSquad('${sqCode}')" style="display:inline-flex; align-items:center; gap:5px; padding:4px 10px; border-radius:6px; font-size:11.5px; font-weight:700; cursor:pointer; border:1px solid ${isActive ? 'var(--brand-primary, #3b82f6)' : 'var(--border, #cbd5e1)'}; background:${isActive ? 'var(--brand-primary, #3b82f6)' : '#fff'}; color:${isActive ? '#fff' : 'var(--text-1, #334155)'};">
+                <i class="fas fa-users" style="font-size:10px;"></i>
+                <span>Squad ${sqCode}</span>
+                <span class="badge ${isActive ? 'badge-white' : (isFull ? 'badge-green' : 'badge-neutral')}" style="padding:1px 6px; font-size:10px; border-radius:10px; ${isActive ? 'background:rgba(255,255,255,0.25); color:#fff;' : ''}">${count}/${maxEntries}</span>
+                ${removeBtn}
+            </button>
+        `;
+    }).join('');
+
+    const canAddSquad = sortedSquads.length < maxSquads && !isProgramRegistrationLocked(prog);
+    const addSquadBtn = canAddSquad ? `
+        <button type="button" class="btn btn-xs btn-outline font-700" onclick="handleAddSquad('${prog.id}')" style="display:inline-flex; align-items:center; gap:4px; padding:4px 10px; border-radius:6px; font-size:11.5px; height:26px; border:1px dashed var(--brand-primary, #3b82f6); color:var(--brand-primary, #3b82f6); background:rgba(59,130,246,0.05); cursor:pointer;">
+            <i class="fas fa-plus"></i> Add Squad (${sortedSquads.length + 1}/${maxSquads})
+        </button>
+    ` : '';
+
+    return `
+        <div class="squad-switcher-strip" style="margin-top:8px; padding-top:8px; border-top:1px dashed var(--border, #e2e8f0); display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <span class="fs-11 font-700 text-muted" style="text-transform:uppercase; letter-spacing:0.04em;"><i class="fas fa-layer-group text-blue mr-1"></i> Squads Allowed: ${maxSquads} &bull;</span>
+            <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                ${tabsHtml}
+                ${addSquadBtn}
+            </div>
+        </div>
+    `;
+}
+
+window.renderSquadSwitcherHtml = renderSquadSwitcherHtml;
+
+window.handleSwitchSquad = function(squadCode) {
+    if (!currentProgram) return;
+    setDraftMembersForSquad(currentProgram.id, window.currentActiveSquad, Array.from(selectedMemberIds));
+    saveTeamDraft();
+    window.currentActiveSquad = String(squadCode);
+    selectedMemberIds.clear();
+    const members = getDraftMembersForSquad(currentProgram.id, window.currentActiveSquad);
+    members.forEach(id => selectedMemberIds.add(String(id)));
+    window.handleProgramSelect(currentProgram);
+};
+
+window.handleAddSquad = function(progId) {
+    const prog = (lPrograms || []).find(p => String(p.id) === String(progId));
+    if (!prog) return;
+    const maxSquads = getProgramMaxSquads(prog);
+    const rawDraft = lDraftRegistrations[prog.id];
+    let squadMap = (rawDraft && typeof rawDraft === 'object' && !Array.isArray(rawDraft)) ? rawDraft : { "1": (Array.isArray(rawDraft) ? rawDraft : []) };
+    
+    let nextSquad = 1;
+    while (squadMap[String(nextSquad)] && squadMap[String(nextSquad)].length > 0) {
+        nextSquad++;
+    }
+    if (nextSquad > maxSquads) {
+        showToast(`Maximum squads (${maxSquads}) reached for this event.`, "warning");
+        return;
+    }
+    if (!squadMap[String(nextSquad)]) squadMap[String(nextSquad)] = [];
+    lDraftRegistrations[prog.id] = squadMap;
+    saveTeamDraft();
+    window.handleSwitchSquad(String(nextSquad));
+    showToast(`Squad ${nextSquad} unlocked! Select candidates for this squad.`, "info");
+};
+
+window.handleRemoveSquad = function(progId, squadCode) {
+    if (String(squadCode) === '1') {
+        showToast("Squad 1 cannot be removed.", "warning");
+        return;
+    }
+    const rawDraft = lDraftRegistrations[progId];
+    if (rawDraft && typeof rawDraft === 'object' && !Array.isArray(rawDraft)) {
+        delete rawDraft[String(squadCode)];
+        lDraftRegistrations[progId] = rawDraft;
+        saveTeamDraft();
+        window.handleSwitchSquad('1');
+        showToast(`Squad ${squadCode} removed.`, "info");
+    }
+};
 
 window.toggleSubmissionRevisionEditor = function(showEdit) {
 
@@ -6957,16 +7116,18 @@ function renderMemberCards() {
     const isSpec = RulesEngine.isSpecial(currentProgram);
 
     // Filter members to strictly match the programme's section:
-    // Core programme -> Core Zone students ONLY!
-    // Prime programme -> Prime Zone students ONLY!
-    // Public programme -> All students
+    // Core/Junior programme -> Core/Junior Zone students ONLY!
+    // Prime/Senior programme -> Prime/Senior Zone students ONLY!
+    // Sub-Junior programme -> Sub-Junior students ONLY!
+    // Public/General programme -> All students
+    // Other custom sections (e.g. High Zone, Mid Zone, Low Zone) -> Strict normalized match ONLY!
     const targetSectionMembers = lTeamMembers.filter(mem => {
         if (isPublicProg) return true;
         const mSec = (mem.section || '').trim().toLowerCase();
         if (isSubJuniorProg) return mSec.includes('sub-junior') || mSec.includes('sub junior');
         if (isJuniorProg) return (mSec.includes('core') || mSec.includes('junior')) && !mSec.includes('sub-junior') && !mSec.includes('sub junior');
         if (isSeniorProg) return (mSec.includes('prime') || mSec.includes('senior'));
-        return true;
+        return mSec === progSec;
     });
 
     if (targetSectionMembers.length === 0) {
@@ -7219,11 +7380,29 @@ function renderMemberCards() {
 
         const isSoloSwap = !isProgLocked && isTeamLimitReached && !isSelected && (maxEntries === 1);
 
-
+        // Check if candidate is drafted in another sibling squad of the same event
+        let otherSquad = null;
+        if (getProgramMaxSquads(currentProgram) > 1) {
+            const rawDraft = lDraftRegistrations[currentProgram.id];
+            if (rawDraft && typeof rawDraft === 'object' && !Array.isArray(rawDraft)) {
+                for (const [sCode, mIds] of Object.entries(rawDraft)) {
+                    if (String(sCode) !== String(window.currentActiveSquad) && Array.isArray(mIds)) {
+                        if (mIds.some(id => String(id) === String(mem.id))) {
+                            otherSquad = sCode;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
 
         let statusBadge = '';
 
-        if (isProgLocked) {
+        if (otherSquad !== null) {
+
+            statusBadge = `<span class="badge badge-purple fs-11 font-700" style="background:#f3e8ff; color:#7e22ce; border:1px solid #d8b4fe; padding: 2px 7px;"><i class="fas fa-users mr-1"></i>In Squad ${otherSquad}</span>`;
+
+        } else if (isProgLocked) {
 
             if (isSelected) {
 
@@ -7281,33 +7460,47 @@ function renderMemberCards() {
 
 
 
+        const isInOtherSquad = (otherSquad !== null);
+
         const card = document.createElement('div');
 
-        card.className = `cand-ticket-card ${isSelected ? 'is-selected' : ''} ${!isEligible && !isSelected && !isProgLocked ? 'is-ineligible' : ''} ${isLimitLocked ? 'is-limit-locked' : ''} ${isSoloSwap ? 'is-solo-swap' : ''} ${isProgLocked ? 'is-prog-locked' : ''}`;
+        card.className = `cand-ticket-card ${isSelected ? 'is-selected' : ''} ${!isEligible && !isSelected && !isProgLocked ? 'is-ineligible' : ''} ${isLimitLocked ? 'is-limit-locked' : ''} ${isSoloSwap ? 'is-solo-swap' : ''} ${isProgLocked ? 'is-prog-locked' : ''} ${isInOtherSquad ? 'is-in-other-squad' : ''}`;
 
         card.setAttribute('role', 'button');
 
-        card.setAttribute('tabindex', isProgLocked ? '-1' : (((isEligible && !isLimitLocked) || isSelected) ? '0' : '-1'));
+        card.setAttribute('tabindex', (isProgLocked || isInOtherSquad) ? '-1' : (((isEligible && !isLimitLocked) || isSelected) ? '0' : '-1'));
 
         card.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
 
-        if (isLimitLocked || isProgLocked) {
+        if (isLimitLocked || isProgLocked || isInOtherSquad) {
 
             card.setAttribute('aria-disabled', 'true');
 
         }
 
-        card.setAttribute('aria-label', `${mem.name}, Chest ${mem.chest_number}, ${mem.section}${isProgLocked ? ' (Registration Locked)' : (isLimitLocked ? ' (Limit reached)' : '')}`);
+        card.setAttribute('aria-label', `${mem.name}, Chest ${mem.chest_number}, ${mem.section}${isProgLocked ? ' (Registration Locked)' : (isLimitLocked ? ' (Limit reached)' : (isInOtherSquad ? ` (In Squad ${otherSquad})` : ''))}`);
 
         if (isProgLocked) {
 
             card.setAttribute('title', isLive ? 'This competition is currently conducting live on stage. Nominations are locked.' : 'This competition has concluded. Nominations are locked.');
 
+        } else if (isInOtherSquad) {
+
+            card.setAttribute('title', `This candidate is already drafted in Squad ${otherSquad} for this event.`);
+
         }
 
 
 
-        card.onclick = () => toggleCardSelection(mem.id);
+        if (isInOtherSquad) {
+
+            card.onclick = () => showToast(`Cannot select ${mem.name}: Already drafted in Squad ${otherSquad}`, "warning");
+
+        } else {
+
+            card.onclick = () => toggleCardSelection(mem.id);
+
+        }
 
         card.onkeydown = (e) => {
 
@@ -7327,7 +7520,14 @@ function renderMemberCards() {
 
         let reasonLineHtml = '';
 
-        if (!isEligible && !isSelected && !isLimitLocked && !isProgLocked && validation.reason) {
+        if (isInOtherSquad) {
+            reasonLineHtml = `
+                <div class="cand-ineligible-line line--amber" title="Already drafted in Squad ${otherSquad}">
+                    <i class="fas fa-users mr-1"></i>
+                    Already drafted in Squad ${otherSquad}
+                </div>
+            `;
+        } else if (!isEligible && !isSelected && !isLimitLocked && !isProgLocked && validation.reason) {
 
             reasonLineHtml = `
 
@@ -7454,204 +7654,130 @@ function toggleCardSelection(rawMemberId) {
 
 
     if (strSelectedIds.has(memberId)) {
-
         strSelectedIds.delete(memberId);
-
     } else {
-
         // Enforce candidate eligibility and give immediate, actionable toast feedback
-
         const mem = (lTeamMembers || []).find(m => String(m.id) === memberId);
-
         if (mem && currentProgram) {
-
-            const otherProgramEffectiveRegs = getEffectiveRegistrations(currentProgram.id);
-
-            const val = RulesEngine.validateEligibility(
-
-                mem,
-
-                currentProgram,
-
-                otherProgramEffectiveRegs,
-
-                lPrograms,
-
-                lRules,
-
-                lTeamMembers,
-
-                strSelectedIds
-
-            );
-
-            if (!val.allowed) {
-
-                showToast(val.reason || "Student is not eligible for this competition.", "warning");
-
-                return;
-
+            // Check cross-squad collision
+            const progMaxSquads = getProgramMaxSquads(currentProgram);
+            if (progMaxSquads > 1) {
+                const activeSq = String(window.currentActiveSquad || '1');
+                const progDraftObj = lDraftRegistrations[String(currentProgram.id)];
+                if (progDraftObj && typeof progDraftObj === 'object' && !Array.isArray(progDraftObj)) {
+                    for (const [sqCode, memberArr] of Object.entries(progDraftObj)) {
+                        if (String(sqCode) !== activeSq && Array.isArray(memberArr) && memberArr.map(String).includes(memberId)) {
+                            showToast(`Cannot select ${mem.name || 'Candidate'}: Already drafted in Squad ${sqCode}.`, "warning");
+                            return;
+                        }
+                    }
+                }
             }
 
+            const otherProgramEffectiveRegs = getEffectiveRegistrations(currentProgram.id);
+            const val = RulesEngine.validateEligibility(
+                mem,
+                currentProgram,
+                otherProgramEffectiveRegs,
+                lPrograms,
+                lRules,
+                lTeamMembers,
+                strSelectedIds
+            );
+            if (!val.allowed) {
+                showToast(val.reason || "Student is not eligible for this competition.", "warning");
+                return;
+            }
         }
-
-
 
         if (maxEntries === 1) {
-
             strSelectedIds.clear();
-
             strSelectedIds.add(memberId);
-
         } else if (strSelectedIds.size >= maxEntries) {
-
             showToast(`Team limit reached: Maximum ${maxEntries} participant(s) allowed per team for this programme.`, 'warning');
-
             return;
-
         } else {
-
             strSelectedIds.add(memberId);
-
         }
-
     }
-
-
 
     selectedMemberIds.clear();
-
     strSelectedIds.forEach(id => selectedMemberIds.add(id));
 
-
-
     // Immediately synchronize to persistent draft
-
     lDraftUserModified = true; // User explicitly changed selections
-
-    if (selectedMemberIds.size > 0) {
-
-        lDraftRegistrations[currentProgram.id] = Array.from(selectedMemberIds);
-
+    const progMaxSquads = getProgramMaxSquads(currentProgram);
+    if (progMaxSquads > 1) {
+        setDraftMembersForSquad(currentProgram.id, window.currentActiveSquad || '1', Array.from(selectedMemberIds));
     } else {
-
-        lDraftRegistrations[currentProgram.id] = [];
-
+        if (selectedMemberIds.size > 0) {
+            lDraftRegistrations[currentProgram.id] = Array.from(selectedMemberIds);
+        } else {
+            lDraftRegistrations[currentProgram.id] = [];
+        }
     }
-
     saveTeamDraft();
 
-
-
     updateSubmitBtnBadge();
-
     updateDeskHeaderSlotPill();
-
     renderMemberCards();
-
     updateProgramDropdown();
-
     updateLiveDraftMetrics();
-
 }
 
-
-
 function updateDeskHeaderSlotPill() {
-
     const container = document.getElementById('selectedProgramSlotPillContainer');
-
     if (!container || !currentProgram) return;
 
-
-
     const isProgLocked = isProgramRegistrationLocked(currentProgram);
-
     const isLive = (currentProgram.status || '').toLowerCase() === 'deployed';
 
-
-
     if (isProgLocked) {
-
         if (isLive) {
-
             container.innerHTML = `<span class="badge badge-purple fs-12 font-700" style="background: rgba(147, 51, 234, 0.15); color: #7e22ce; border: 1px solid rgba(147, 51, 234, 0.3); padding: 5px 12px;"><i class="fas fa-lock mr-1"></i> Locked · Live on Stage</span>`;
-
         } else {
-
             container.innerHTML = `<span class="badge badge-neutral fs-12 font-700" style="background: #f3f4f6; color: #4b5563; border: 1px solid #d1d5db; padding: 5px 12px;"><i class="fas fa-lock mr-1"></i> Locked · Concluded</span>`;
-
         }
-
         return;
-
     }
 
-
-
     const maxEntries = currentProgram.max_team_entries || currentProgram.group_members_limit || 1;
-
     const count = selectedMemberIds.size;
-
     const hasRevisionRequested = (lAllRegistrations || []).some(r => 
-
-        r.program_id === currentProgram.id &&
-
+        String(r.program_id) === String(currentProgram.id) &&
         r.status === 'revision_requested' &&
-
-        lTeamMembers.some(m => m.id === r.member_id)
-
+        lTeamMembers.some(m => String(m.id) === String(r.member_id))
     );
-
     const isSubOpen = window.lSubmissionsOpen !== false;
-
-
 
     if (!isSubOpen) return;
 
-
+    const progMaxSquads = getProgramMaxSquads(currentProgram);
+    const squadPrefix = progMaxSquads > 1 ? `Squad ${window.currentActiveSquad || '1'}: ` : '';
 
     if (hasRevisionRequested) {
-
         container.innerHTML = `<span class="badge badge-amber fs-12 font-700" style="background:#fffbeb; color:#b45309; border:1px solid #fde68a; padding: 5px 12px;"><i class="fas fa-edit mr-1"></i> Revision Requested</span>`;
-
     } else if (count >= maxEntries) {
-
-        container.innerHTML = `<span class="badge badge-green fs-12 font-700" style="background: rgba(16, 185, 129, 0.15); color: #059669; border: 1px solid rgba(16, 185, 129, 0.3); padding: 5px 12px; font-variant-numeric: tabular-nums;"><i class="fas fa-check-circle mr-1"></i> Quota Complete (${count}/${maxEntries})</span>`;
-
+        container.innerHTML = `<span class="badge badge-green fs-12 font-700" style="background: rgba(16, 185, 129, 0.15); color: #059669; border: 1px solid rgba(16, 185, 129, 0.3); padding: 5px 12px; font-variant-numeric: tabular-nums;"><i class="fas fa-check-circle mr-1"></i> ${squadPrefix}Quota Complete (${count}/${maxEntries})</span>`;
     } else if (count > 0) {
-
-        container.innerHTML = `<span class="badge badge-amber fs-12 font-700" style="background: #fef3c7; color: #b45309; border: 1px solid #fde68a; padding: 5px 12px; font-variant-numeric: tabular-nums;"><i class="fas fa-clock mr-1"></i> Incomplete (${count}/${maxEntries})</span>`;
-
+        container.innerHTML = `<span class="badge badge-amber fs-12 font-700" style="background: #fef3c7; color: #b45309; border: 1px solid #fde68a; padding: 5px 12px; font-variant-numeric: tabular-nums;"><i class="fas fa-clock mr-1"></i> ${squadPrefix}Incomplete (${count}/${maxEntries})</span>`;
     } else {
-
-        container.innerHTML = `<span class="badge badge-neutral fs-12 text-muted" style="padding: 5px 12px; border: 1px solid var(--border); font-variant-numeric: tabular-nums;"><i class="fas fa-plus mr-1"></i> Open (0/${maxEntries})</span>`;
-
+        container.innerHTML = `<span class="badge badge-neutral fs-12 text-muted" style="padding: 5px 12px; border: 1px solid var(--border); font-variant-numeric: tabular-nums;"><i class="fas fa-plus mr-1"></i> ${squadPrefix}Open (0/${maxEntries})</span>`;
     }
-
 }
 
-
-
 function updateSubmitBtnBadge() {
-
     const badge = document.getElementById('selectedCountBadge');
-
     const count = selectedMemberIds.size;
-
     let max = 1;
-
     if (currentProgram) {
-
         max = currentProgram.max_team_entries || currentProgram.group_members_limit || 1;
-
     }
-
-
+    const progMaxSquads = currentProgram ? getProgramMaxSquads(currentProgram) : 1;
+    const squadPrefix = progMaxSquads > 1 ? `Sq ${window.currentActiveSquad || '1'}: ` : '';
 
     if (badge) {
-
-        badge.innerText = `${count}/${max} selected`;
+        badge.innerText = `${squadPrefix}${count}/${max} selected`;
 
         if (count >= max) {
 
@@ -7709,9 +7835,11 @@ function updateSubmitBtnBadge() {
 
     if (lDraftRegistrations) {
 
-        Object.values(lDraftRegistrations).forEach(ids => {
+        Object.entries(lDraftRegistrations).forEach(([pid, ids]) => {
 
-            if (Array.isArray(ids)) totalEntriesCount += ids.length;
+            if (Array.isArray(ids) && (lPrograms || []).some(p => String(p.id) === String(pid))) {
+                totalEntriesCount += ids.length;
+            }
 
         });
 
@@ -15453,7 +15581,22 @@ window.toggleMobileStudioQuotas = function() {
     }
 };
 
+window.toggleProgGuidanceDrawer = function() {
+    const box = document.getElementById('progGuidanceBox');
+    const icon = document.getElementById('iconToggleProgGuidance');
+    if (!box) return;
+    const isHidden = box.style.display === 'none' || !box.style.display;
+    box.style.display = isHidden ? 'block' : 'none';
+    if (icon) {
+        icon.className = isHidden ? 'fas fa-chevron-up' : 'fas fa-chevron-down';
+    }
+};
+
 window.toggleRegGuidance = function(btn) {
+    if (document.getElementById('progGuidanceBox')) {
+        window.toggleProgGuidanceDrawer();
+        return;
+    }
     if (!btn) return;
     const collapse = btn.nextElementSibling;
     if (!collapse) return;
