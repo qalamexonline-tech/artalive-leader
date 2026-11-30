@@ -183,7 +183,8 @@
 
         @media (max-width: 768px) {
             :root {
-                --safe-top: max(env(safe-area-inset-top, 0px), 48px);
+                --safe-top: env(safe-area-inset-top, 0px);
+                --header-content-h: 48px;
                 --header-h: calc(var(--header-content-h) + var(--safe-top));
             }
         }
@@ -249,10 +250,6 @@
             padding: 0 16px !important;
             gap: 12px !important;
             box-sizing: border-box !important;
-        }
-            margin: 0 auto !important;
-            padding: 0 16px !important;
-            gap: 12px !important;
         }
 
         .topbar__brand {
@@ -2169,7 +2166,7 @@
                 min-height: 100vh !important;
                 min-height: 100dvh !important;
                 position: relative !important;
-                padding-top: 56px !important;
+                padding-top: var(--header-h) !important;
             }
 
             /* Prevent reg-studio-active from locking mobile scrolling */
@@ -2248,7 +2245,8 @@
                 padding: 0 12px !important;
                 gap: 6px !important;
                 max-width: 100% !important;
-                height: 56px !important;
+                height: var(--header-content-h, 48px) !important;
+                min-height: var(--header-content-h, 48px) !important;
                 display: flex !important;
                 align-items: center !important;
                 justify-content: space-between !important;
@@ -2697,7 +2695,7 @@
 
             /* ── Content Scroll Area (Clear Fixed Topbar & Bottom Navigation) ──── */
             .main-content {
-                padding: calc(var(--header-h) - 22px) 0 calc(84px + env(safe-area-inset-bottom, 0px)) 0 !important;
+                padding: 10px 0 calc(84px + env(safe-area-inset-bottom, 0px)) 0 !important;
                 overflow-x: clip !important;
                 overflow-y: visible !important;
                 height: auto !important;
