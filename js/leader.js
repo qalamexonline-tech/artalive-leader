@@ -8082,7 +8082,9 @@ function renderStudentCompetitionsView() {
 
     const progsList = window.lPrograms || (typeof lPrograms !== 'undefined' ? lPrograms : []);
 
-    const regsList = window.lAllRegistrations || (typeof lAllRegistrations !== 'undefined' ? lAllRegistrations : []);
+    const cloudRegsList = window.lAllRegistrations || (typeof lAllRegistrations !== 'undefined' ? lAllRegistrations : []);
+
+    const regsList = (typeof getEffectiveRegistrations === 'function') ? getEffectiveRegistrations() : cloudRegsList;
 
     const scoresList = window.lScores || (typeof lScores !== 'undefined' ? lScores : []);
 
@@ -8138,6 +8140,8 @@ function renderStudentCompetitionsView() {
 
         let absentCount = 0;
 
+        let draftCount = 0;
+
 
 
         myRegs.forEach(reg => {
@@ -8145,6 +8149,12 @@ function renderStudentCompetitionsView() {
             const prog = progsList.find(p => p.id === reg.program_id) || {};
 
             const isAbsent = (reg.status === 'cancelled');
+
+            if (String(reg.id || '').startsWith('draft_')) {
+
+                draftCount++;
+
+            }
 
 
 
@@ -8232,7 +8242,9 @@ function renderStudentCompetitionsView() {
 
             teamContribution: individualPoints + groupPoints,
 
-            absentCount 
+            absentCount,
+
+            draftCount
 
         };
 
@@ -8503,6 +8515,12 @@ function renderStudentCompetitionsView() {
 
         }
 
+        if (stats.draftCount > 0) {
+
+            badgesHtml += `<span class="badge badge-amber font-700 fs-10" style="background:#fef3c7; color:#b45309; border:1px solid #fde68a; padding:1px 6px;" title="Saved locally in draft — not submitted to cloud yet"><i class="fas fa-pencil-alt mr-1"></i>${stats.draftCount} In Draft</span>`;
+
+        }
+
 
 
         const ptsFormatted = typeof RulesEngine !== 'undefined' && typeof RulesEngine.formatPointNumber === 'function'
@@ -8557,7 +8575,9 @@ window.openStudentDetailCard = function(memberId) {
 
     const progsList = window.lPrograms || (typeof lPrograms !== 'undefined' ? lPrograms : []);
 
-    const regsList = window.lAllRegistrations || (typeof lAllRegistrations !== 'undefined' ? lAllRegistrations : []);
+    const cloudRegsList = window.lAllRegistrations || (typeof lAllRegistrations !== 'undefined' ? lAllRegistrations : []);
+
+    const regsList = (typeof getEffectiveRegistrations === 'function') ? getEffectiveRegistrations() : cloudRegsList;
 
     const scoresList = window.lScores || (typeof lScores !== 'undefined' ? lScores : []);
 
@@ -8628,6 +8648,9 @@ window.openStudentDetailCard = function(memberId) {
         if (stats.myRegs.length === 0) {
             elEventsCount.className = 'badge badge-neutral fs-11 font-600 text-amber';
             elEventsCount.innerHTML = `<i class="fas fa-exclamation-triangle mr-1"></i>Unenrolled (0 Events)`;
+        } else if (stats.draftCount > 0) {
+            elEventsCount.className = 'badge badge-blue fs-11 font-700';
+            elEventsCount.innerHTML = `<i class="fas fa-calendar-check mr-1 text-blue"></i>${stats.myRegs.length} ${stats.myRegs.length === 1 ? 'Event' : 'Events'} <span style="color:#b45309; margin-left:4px;">(${stats.draftCount} Draft)</span>`;
         } else {
             elEventsCount.className = 'badge badge-blue fs-11 font-700';
             elEventsCount.innerHTML = `<i class="fas fa-calendar-check mr-1 text-blue"></i>${stats.myRegs.length} ${stats.myRegs.length === 1 ? 'Event' : 'Events'}`;
@@ -8774,6 +8797,8 @@ window.openStudentDetailCard = function(memberId) {
 
                 const prog = progsList.find(p => p.id === reg.program_id) || {};
 
+                const isLocalDraft = String(reg.id || '').startsWith('draft_');
+
                 const isAbsent = (reg.status === 'cancelled');
 
                 const isCompleted = (prog.status === 'completed' || prog.status === 'finished');
@@ -8802,7 +8827,11 @@ window.openStudentDetailCard = function(memberId) {
 
                 let statusBadgeHtml = '';
 
-                if (isAbsent || (cand && cand.isAbsent)) {
+                if (isLocalDraft) {
+
+                    statusBadgeHtml = '<span class="badge badge-amber font-700" style="background:#fef3c7; color:#b45309; border:1px solid #fde68a; padding:3px 8px; font-size:11px;"><i class="fas fa-pencil-alt mr-1"></i> In Draft (Local)</span>';
+
+                } else if (isAbsent || (cand && cand.isAbsent)) {
 
                     statusBadgeHtml = '<span class="badge badge-red font-700" style="background:#fee2e2; color:#b91c1c; border:1px solid #fca5a5; padding:3px 8px; font-size:11px;"><i class="fas fa-user-slash mr-1"></i> ABSENT</span>';
 
@@ -8830,7 +8859,11 @@ window.openStudentDetailCard = function(memberId) {
 
                 let resultsBarHtml = '';
 
-                if (isAbsent || (cand && cand.isAbsent)) {
+                if (isLocalDraft) {
+
+                    statusBadgeHtml = '<span class="badge badge-amber font-700" style="background:#fef3c7; color:#b45309; border:1px solid #fde68a; padding:3px 8px; font-size:11px;"><i class="fas fa-pencil-alt mr-1"></i> In Draft (Local)</span>';
+
+                } else if (isAbsent || (cand && cand.isAbsent)) {
 
                     resultsBarHtml = `
 
