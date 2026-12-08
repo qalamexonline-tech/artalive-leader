@@ -8454,6 +8454,9 @@ function renderStudentCompetitionsView() {
 
 
 
+    // Persist current filtered order so Student Detail modal Prev/Next steps cleanly through visible participants
+    window._studentDetailNavIds = filtered.map(m => String(m.id));
+
     // Render Student Directory Cards List
 
     listEl.innerHTML = '';
@@ -9091,18 +9094,47 @@ window.openStudentDetailCard = function(memberId) {
 
 
 
-    // Open Modal
-
+    // Open Modal & update Prev/Next participant navigation
     const modal = document.getElementById('studentDetailModal');
+    const bodyEl = document.getElementById('studentModalBody');
+    if (bodyEl) bodyEl.scrollTop = 0;
 
-    if (modal) {
+    const navIds = (Array.isArray(window._studentDetailNavIds) && window._studentDetailNavIds.includes(String(memberId)))
+        ? window._studentDetailNavIds
+        : (membersList || []).map(m => String(m.id));
+    window._activeStudentDetailNavList = navIds;
+    const navIdx = navIds.indexOf(String(memberId));
+    const navTotal = navIds.length;
 
-        modal.classList.remove('hidden');
-
-        document.body.style.overflow = 'hidden';
-
+    const prevBtn = document.getElementById('btnModalPrevStudent');
+    const nextBtn = document.getElementById('btnModalNextStudent');
+    const counterEl = document.getElementById('modalStudentNavCounter');
+    if (prevBtn) prevBtn.disabled = (navTotal <= 1 || navIdx <= 0);
+    if (nextBtn) nextBtn.disabled = (navTotal <= 1 || navIdx < 0 || navIdx >= navTotal - 1);
+    if (counterEl) {
+        counterEl.innerText = navTotal > 0 && navIdx >= 0 ? `${navIdx + 1} / ${navTotal}` : `1 / 1`;
     }
 
+    if (modal) {
+        modal.classList.remove('hidden');
+        document.body.style.overflow = 'hidden';
+    }
+};
+
+window.navigateStudentDetailModal = function(delta) {
+    const membersList = window.lTeamMembers || (typeof lTeamMembers !== 'undefined' ? lTeamMembers : []);
+    const navIds = (Array.isArray(window._activeStudentDetailNavList) && window._activeStudentDetailNavList.length > 0)
+        ? window._activeStudentDetailNavList
+        : (Array.isArray(window._studentDetailNavIds) && window._studentDetailNavIds.length > 0
+            ? window._studentDetailNavIds
+            : (membersList || []).map(m => String(m.id)));
+    if (navIds.length === 0) return;
+
+    const curId = String(window.selectedCompMemberId || '');
+    const curIdx = navIds.indexOf(curId);
+    const nextIdx = (curIdx === -1 ? 0 : curIdx) + (Number(delta) || 0);
+    if (nextIdx < 0 || nextIdx >= navIds.length) return;
+    window.openStudentDetailCard(navIds[nextIdx]);
 };
 
 
@@ -9209,28 +9241,26 @@ window.handleStudentModalBackdrop = function(event) {
 
 
 
-// Bind Escape key once
-
+// Bind Escape & ArrowLeft / ArrowRight keys once
 if (!window._studentModalEscBound) {
-
     window._studentModalEscBound = true;
-
     document.addEventListener('keydown', function(e) {
-
+        const modal = document.getElementById('studentDetailModal');
+        if (!modal || modal.classList.contains('hidden')) return;
         if (e.key === 'Escape') {
-
-            const modal = document.getElementById('studentDetailModal');
-
-            if (modal && !modal.classList.contains('hidden')) {
-
-                closeStudentDetailModal();
-
-            }
-
+            closeStudentDetailModal();
+            return;
         }
-
+        const tag = (e.target && e.target.tagName) ? e.target.tagName.toUpperCase() : '';
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+        if (e.key === 'ArrowRight') {
+            e.preventDefault();
+            if (typeof window.navigateStudentDetailModal === 'function') window.navigateStudentDetailModal(1);
+        } else if (e.key === 'ArrowLeft') {
+            e.preventDefault();
+            if (typeof window.navigateStudentDetailModal === 'function') window.navigateStudentDetailModal(-1);
+        }
     });
-
 }
 
 

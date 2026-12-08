@@ -30,7 +30,7 @@
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800;900&family=Plus+Jakarta+Sans:ital,wght@0,400..800;1,400..800&family=Inter:wght@300;400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;600;700&family=Noto+Naskh+Arabic:wght@400;500;600;700&family=Noto+Sans+Arabic:wght@400;500;600;700&family=Noto+Sans+Kannada:wght@400;500;600;700;800;900&family=Noto+Sans+Malayalam:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <link rel="stylesheet" href="css/base.css?v=20261128_midnight_dark_1">
-    <link rel="stylesheet" href="css/components.css?v=20261128_midnight_dark_1">
+    <link rel="stylesheet" href="css/components.css?v=20261208_student_nav_1">
     <link rel="stylesheet" href="css/timer.css">
 
     <style>
@@ -8261,15 +8261,15 @@
                 </div>
 
                 <!-- Student Full Details Modal Card -->
-                <div id="studentDetailModal" class="modal-overlay hidden" onclick="handleStudentModalBackdrop(event)">
-                    <div class="modal-dialog" style="max-width: 580px; width: 95%; max-height: 88vh; padding: 0; overflow: hidden; border-radius: var(--r-xl); box-shadow: var(--shadow-xl); border: 1px solid var(--border);" onclick="event.stopPropagation()">
+                <div id="studentDetailModal" class="modal-overlay student-detail-overlay hidden" onclick="handleStudentModalBackdrop(event)">
+                    <div class="modal-dialog student-detail-dialog" onclick="event.stopPropagation()">
                         <!-- Modal Header -->
-                        <div class="student-modal-header" style="padding: 16px 20px; background: var(--surface-2); border-bottom: 1px solid var(--border);">
+                        <div class="student-modal-header">
                             <div class="flex items-c between gap-2 mb-2">
                                 <div class="min-w-0" style="flex: 1;">
                                     <div class="font-800 fs-16 text-0 text-truncate" id="modalStudentName"></div>
                                 </div>
-                                <button type="button" class="btn btn-ghost btn-sm" onclick="closeStudentDetailModal()" style="width: 32px; height: 32px; border-radius: 50%; padding: 0; display: inline-flex; align-items: center; justify-content: center; background: var(--surface-1); border: 1px solid var(--border); flex-shrink: 0;" title="Close">
+                                <button type="button" class="btn btn-ghost btn-sm student-modal-close-icon" onclick="closeStudentDetailModal()" title="Close" aria-label="Close">
                                     <i class="fas fa-times text-muted fs-13"></i>
                                 </button>
                             </div>
@@ -8282,9 +8282,9 @@
                         </div>
 
                         <!-- Modal Body (Scrollable) -->
-                        <div style="padding: 18px 20px; overflow-y: auto; max-height: calc(88vh - 130px); display: flex; flex-direction: column; gap: 14px;">
+                        <div class="student-modal-body" id="studentModalBody">
                             <!-- Points Given to Team Banner -->
-                            <div style="background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--r-lg); padding: 12px 16px; display: flex; align-items: center; justify-content: space-between; gap: 10px;">
+                            <div class="student-modal-points-banner">
                                 <div>
                                     <div class="fs-11 text-muted uppercase font-700" style="letter-spacing: 0.5px;">Team Points</div>
                                     <div class="font-800 text-blue mt-1" id="modalStudentPointsTotal" style="font-size: 22px; line-height: 1; font-variant-numeric: tabular-nums;">0 pts</div>
@@ -8293,7 +8293,7 @@
                             </div>
 
                             <!-- Quota Usage Breakdown Strip -->
-                            <div style="background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--r-lg); padding: 10px 14px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;">
+                            <div class="student-modal-quota-strip">
                                 <div class="fs-12 font-700 text-muted flex items-c gap-1">
                                     <i class="fas fa-sliders-h text-blue mr-1"></i> Quota Usage:
                                 </div>
@@ -8316,18 +8316,27 @@
                         </div>
 
                         <!-- Modal Footer -->
-                        <div style="padding: 12px 20px; background: var(--surface-2); border-top: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;">
-                            <div class="flex items-c gap-2 flex-wrap">
-                                <button type="button" class="btn btn-outline btn-sm font-600" id="btnModalExportTranscript" onclick="exportStudentTranscriptFromModal('save')" title="Export official performance transcript for this student">
-                                    <i class="fas fa-file-pdf text-blue mr-1"></i> Export Transcript
+                        <div class="student-modal-footer">
+                            <div class="student-modal-utils">
+                                <button type="button" class="btn btn-outline btn-sm font-600 student-util-btn" id="btnModalExportTranscript" onclick="exportStudentTranscriptFromModal('save')" title="Export official performance transcript for this student">
+                                    <i class="fas fa-file-pdf text-blue mr-1"></i> <span>Export Transcript</span>
                                 </button>
-                                <button type="button" class="btn btn-outline btn-sm font-600" id="btnModalPrintTranscript" onclick="exportStudentTranscriptFromModal('print')" title="Direct print official performance transcript for this student">
-                                    <i class="fas fa-print text-primary mr-1"></i> Direct Print
+                                <button type="button" class="btn btn-outline btn-sm font-600 student-util-btn" id="btnModalPrintTranscript" onclick="exportStudentTranscriptFromModal('print')" title="Direct print official performance transcript for this student">
+                                    <i class="fas fa-print text-primary mr-1"></i> <span>Direct Print</span>
+                                </button>
+                                <button type="button" class="btn btn-secondary btn-sm student-modal-close-btn" onclick="closeStudentDetailModal()">
+                                    Close
                                 </button>
                             </div>
-                            <button type="button" class="btn btn-secondary btn-sm" onclick="closeStudentDetailModal()" style="min-width: 85px; font-weight: 600;">
-                                Close
-                            </button>
+                            <div class="student-modal-nav">
+                                <button type="button" class="btn btn-outline btn-sm student-nav-btn" id="btnModalPrevStudent" onclick="navigateStudentDetailModal(-1)" title="Previous participant (Left Arrow)">
+                                    <i class="fas fa-chevron-left"></i> <span>Prev</span>
+                                </button>
+                                <span class="student-nav-counter" id="modalStudentNavCounter">1 / 1</span>
+                                <button type="button" class="btn btn-primary btn-sm student-nav-btn student-nav-btn--next" id="btnModalNextStudent" onclick="navigateStudentDetailModal(1)" title="Next participant (Right Arrow)">
+                                    <span>Next</span> <i class="fas fa-chevron-right"></i>
+                                </button>
+                            </div>
                         </div>
                     </div>
                 </div>
@@ -9362,7 +9371,7 @@
         };
     </script>
     <script src="js/custom-select.js?v=20261128_intro_logo_1"></script>
-    <script src="js/leader.js?v=20261208_datasafety_1"></script>
+    <script src="js/leader.js?v=20261208_student_nav_1"></script>
 
     <!-- ═══════ INCOMING CALL OVERLAY (ULTRA-PREMIUM GLASSMORPHIC CALL CARD) ═══════ -->
     <div id="incomingCallOverlay" style="display:none; position:fixed; inset:0; width:100vw; height:100vh; height:100dvh; z-index:999999; flex-direction:column; align-items:center; justify-content:space-between; overflow:hidden; touch-action:none; -webkit-user-select:none; user-select:none; font-family:'Plus Jakarta Sans','Inter',sans-serif;">
