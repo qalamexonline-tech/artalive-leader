@@ -2933,7 +2933,9 @@ function hydrateLeaderCache() {
 
         window.lScores = lScores;
 
-        window.lSubmissionsOpen = cache.submissionsOpen !== false;
+        window.lGlobalSubmissionsOpen = cache.globalSubmissionsOpen !== false;
+        window.lTeamOverrideOpen = !!cache.teamOverrideOpen;
+        window.lSubmissionsOpen = (cache.submissionsOpen !== false) || window.lTeamOverrideOpen;
 
         window.lAllMembers = cache.allMembers || [];
 
@@ -3083,7 +3085,14 @@ async function initLeaderApp() {
 
     FestDB.subscribeToChanges('judge_submissions', () => debouncedLeaderRefresh(false));
 
-    FestDB.subscribeToChanges('communications', () => loadLeaderCommunications());
+    FestDB.subscribeToChanges('communications', (payload) => {
+        const recId = payload && (payload.new?.id || payload.id);
+        if (recId === 'sys_team_registration_overrides') {
+            debouncedLeaderRefresh(false);
+            return;
+        }
+        loadLeaderCommunications();
+    });
 
     FestDB.subscribeToChanges('fest_config', () => {
 
@@ -3135,32 +3144,54 @@ async function initLeaderApp() {
 
             debouncedLeaderRefresh(false);
 
-        } else if (msg.event === 'FEST_CONFIG_UPDATED' || msg.event === 'SUBMISSIONS_WINDOW_CHANGED') {
+        } else if (msg.event === 'FEST_CONFIG_UPDATED' || msg.event === 'SUBMISSIONS_WINDOW_CHANGED' || msg.event === 'TEAM_SUBMISSION_OVERRIDE_CHANGED') {
 
             if (msg.event === 'SUBMISSIONS_WINDOW_CHANGED' && typeof msg.data?.isOpen !== 'undefined') {
 
                 _lastSubmissionEventTs = Date.now();
 
-                window.lSubmissionsOpen = !!msg.data.isOpen;
+                window.lGlobalSubmissionsOpen = !!msg.data.isOpen;
+                window.lSubmissionsOpen = !!(window.lGlobalSubmissionsOpen || window.lTeamOverrideOpen);
 
                 updateSubmissionStateUI();
 
                 if (currentProgram) {
 
-                    handleProgramSelect(currentProgram);
+                    handleProgramSelect(currentProgram, { preserveSquad: true, preserveScroll: true });
 
                 }
 
             } else if (msg.event === 'FEST_CONFIG_UPDATED' && msg.data?.festConfig && typeof msg.data.festConfig.submissions_open !== 'undefined') {
 
-                window.lSubmissionsOpen = msg.data.festConfig.submissions_open !== false;
+                window.lGlobalSubmissionsOpen = msg.data.festConfig.submissions_open !== false;
+                window.lSubmissionsOpen = !!(window.lGlobalSubmissionsOpen || window.lTeamOverrideOpen);
 
                 updateSubmissionStateUI();
 
                 if (currentProgram) {
 
-                    handleProgramSelect(currentProgram);
+                    handleProgramSelect(currentProgram, { preserveSquad: true, preserveScroll: true });
 
+                }
+
+            } else if (msg.event === 'TEAM_SUBMISSION_OVERRIDE_CHANGED' && msg.data) {
+
+                const overrides = msg.data.overrides || {};
+                const unlockedForMe = !!(session.teamId && overrides[String(session.teamId)]);
+                if (msg.data.teamId && String(msg.data.teamId) === String(session.teamId)) {
+                    showToast(
+                        unlockedForMe
+                            ? 'Registration unlocked for your team by Central Admin!'
+                            : 'Registration re-frozen by Central Admin.',
+                        unlockedForMe ? 'success' : 'warning'
+                    );
+                }
+                window.lTeamOverrideOpen = unlockedForMe;
+                window.lSubmissionsOpen = !!((window.lGlobalSubmissionsOpen !== false) || window.lTeamOverrideOpen);
+                updateSubmissionStateUI();
+                updateProgramDropdown();
+                if (currentProgram) {
+                    handleProgramSelect(currentProgram, { preserveSquad: true, preserveScroll: true });
                 }
 
             }
@@ -3213,13 +3244,15 @@ async function initLeaderApp() {
 
         if (e && e.detail && typeof e.detail.isOpen !== 'undefined') {
 
-            window.lSubmissionsOpen = !!e.detail.isOpen;
+            window.lGlobalSubmissionsOpen = !!e.detail.isOpen;
+
+            window.lSubmissionsOpen = !!(window.lGlobalSubmissionsOpen || window.lTeamOverrideOpen);
 
             updateSubmissionStateUI();
 
             if (currentProgram) {
 
-                handleProgramSelect(currentProgram);
+                handleProgramSelect(currentProgram, { preserveSquad: true, preserveScroll: true });
 
             }
 
@@ -3976,7 +4009,7 @@ async function loadLeaderData(fullReload = true) {
 
     try {
 
-        const [rules, teams, members, progs, regs, scores, submissionsOpen, scoringMode, pointsScope] = await Promise.all([
+        const [rules, teams, members, progs, regs, scores, submissionsOpen, scoringMode, pointsScope, teamOverrides] = await Promise.all([
 
             FestDB.getRules(),
 
@@ -3994,7 +4027,9 @@ async function loadLeaderData(fullReload = true) {
 
             FestDB.getScoringMode(),
 
-            FestDB.getPointsScope ? FestDB.getPointsScope() : Promise.resolve('top3_only')
+            FestDB.getPointsScope ? FestDB.getPointsScope() : Promise.resolve('top3_only'),
+
+            FestDB.getTeamSubmissionOverrides ? FestDB.getTeamSubmissionOverrides() : Promise.resolve({})
 
         ]);
 
@@ -4034,7 +4069,11 @@ async function loadLeaderData(fullReload = true) {
 
         window.lScores = scores;
 
-        window.lSubmissionsOpen = submissionsOpen !== false;
+        window.lGlobalSubmissionsOpen = submissionsOpen !== false;
+
+        window.lTeamOverrideOpen = !!(teamOverrides && session.teamId && teamOverrides[String(session.teamId)]);
+
+        window.lSubmissionsOpen = window.lGlobalSubmissionsOpen || window.lTeamOverrideOpen;
 
         window.lAllMembers = members || [];
 
@@ -4059,6 +4098,10 @@ async function loadLeaderData(fullReload = true) {
             scores: lScores,
 
             submissionsOpen: window.lSubmissionsOpen,
+
+            globalSubmissionsOpen: window.lGlobalSubmissionsOpen,
+
+            teamOverrideOpen: window.lTeamOverrideOpen,
 
             allMembers: members,
 

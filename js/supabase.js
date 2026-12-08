@@ -4230,6 +4230,40 @@ const FestDB = {
         return this.setSubmissionStatus(isOpen);
     },
 
+    async getTeamSubmissionOverrides() {
+        try {
+            const raw = await this.getSystemConfig('team_registration_overrides');
+            return (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
+        } catch (_) {
+            return {};
+        }
+    },
+
+    async setTeamSubmissionOverride(teamId, isUnlocked) {
+        if (!teamId) return {};
+        const key = String(teamId);
+        const overrides = await this.getTeamSubmissionOverrides();
+        if (isUnlocked) {
+            overrides[key] = true;
+        } else {
+            delete overrides[key];
+        }
+        await this.setSystemConfig('team_registration_overrides', overrides);
+        if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('fest-team-submission-override-changed', {
+                detail: { teamId: key, isUnlocked: !!isUnlocked, overrides }
+            }));
+        }
+        if (typeof this.broadcastRealtime === 'function') {
+            this.broadcastRealtime('TEAM_SUBMISSION_OVERRIDE_CHANGED', {
+                teamId: key,
+                isUnlocked: !!isUnlocked,
+                overrides
+            });
+        }
+        return overrides;
+    },
+
     async getScoringMode() {
         try {
             const config = await this.getFestConfig();
