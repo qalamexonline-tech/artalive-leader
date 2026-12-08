@@ -17288,6 +17288,10 @@ body.comms-active .app-content {
 /* ==============================================================================
    STUDENT DETAIL MODAL (PREV/NEXT PARTICIPANT SWITCHER + MOBILE SHEET FIT)
    ============================================================================== */
+.student-detail-overlay {
+    z-index: 9999 !important;
+}
+
 .student-detail-dialog {
     max-width: 580px;
     width: 95%;
