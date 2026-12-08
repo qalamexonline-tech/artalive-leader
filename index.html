@@ -30,7 +30,7 @@
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800;900&family=Plus+Jakarta+Sans:ital,wght@0,400..800;1,400..800&family=Inter:wght@300;400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;600;700&family=Noto+Naskh+Arabic:wght@400;500;600;700&family=Noto+Sans+Arabic:wght@400;500;600;700&family=Noto+Sans+Kannada:wght@400;500;600;700;800;900&family=Noto+Sans+Malayalam:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <link rel="stylesheet" href="css/base.css?v=20261128_midnight_dark_1">
-    <link rel="stylesheet" href="css/components.css?v=20261208_student_nav_2">
+    <link rel="stylesheet" href="css/components.css?v=20261209_dark_ui_1">
     <link rel="stylesheet" href="css/timer.css">
 
     <style>
@@ -1913,6 +1913,59 @@
             background: rgba(139, 92, 246, 0.16) !important;
             border-color: rgba(139, 92, 246, 0.3) !important;
             color: #c4b5fd !important;
+        }
+        [data-theme="dark"] .badge-amber {
+            background: rgba(245, 158, 11, 0.16) !important;
+            border-color: rgba(245, 158, 11, 0.35) !important;
+            color: #fcd34d !important;
+        }
+        [data-theme="dark"] .badge-green {
+            background: rgba(16, 185, 129, 0.16) !important;
+            border-color: rgba(16, 185, 129, 0.35) !important;
+            color: #6ee7b7 !important;
+        }
+        [data-theme="dark"] .badge-red {
+            background: rgba(244, 63, 94, 0.16) !important;
+            border-color: rgba(244, 63, 94, 0.35) !important;
+            color: #fda4af !important;
+        }
+        [data-theme="dark"] .badge-purple {
+            background: rgba(139, 92, 246, 0.18) !important;
+            border-color: rgba(139, 92, 246, 0.38) !important;
+            color: #c4b5fd !important;
+        }
+        [data-theme="dark"] .toast {
+            background: #1e293b !important;
+            color: #f8fafc !important;
+            border: 1px solid rgba(255, 255, 255, 0.14) !important;
+            box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65) !important;
+        }
+        [data-theme="dark"] .selected-prog-header-wrapper {
+            background: var(--surface-1) !important;
+            border-bottom-color: var(--border) !important;
+        }
+        [data-theme="dark"] .selected-prog-title {
+            color: var(--text-0) !important;
+        }
+        [data-theme="dark"] .selected-prog-meta-item {
+            background: var(--surface-2) !important;
+            border-color: rgba(255, 255, 255, 0.10) !important;
+            color: var(--text-1) !important;
+        }
+        [data-theme="dark"] #btnToggleProgGuidance {
+            background: rgba(245, 158, 11, 0.16) !important;
+            border-color: rgba(245, 158, 11, 0.40) !important;
+            color: #fcd34d !important;
+        }
+        [data-theme="dark"] #progGuidanceBox {
+            background: var(--surface-2) !important;
+            border-color: rgba(245, 158, 11, 0.35) !important;
+            color: var(--text-1) !important;
+        }
+        [data-theme="dark"] .squad-tab-btn:not(.active) {
+            background: var(--surface-2) !important;
+            color: var(--text-1) !important;
+            border-color: rgba(255, 255, 255, 0.10) !important;
         }
 
         /* ── Student Directory Card Structure (Desktop & Mobile Adaptive) ─ */
@@ -9371,7 +9424,7 @@
         };
     </script>
     <script src="js/custom-select.js?v=20261128_intro_logo_1"></script>
-    <script src="js/leader.js?v=20261209_team_unlock_1"></script>
+    <script src="js/leader.js?v=20261209_dark_ui_1"></script>
 
     <!-- ═══════ INCOMING CALL OVERLAY (ULTRA-PREMIUM GLASSMORPHIC CALL CARD) ═══════ -->
     <div id="incomingCallOverlay" style="display:none; position:fixed; inset:0; width:100vw; height:100vh; height:100dvh; z-index:999999; flex-direction:column; align-items:center; justify-content:space-between; overflow:hidden; touch-action:none; -webkit-user-select:none; user-select:none; font-family:'Plus Jakarta Sans','Inter',sans-serif;">

@@ -6193,7 +6193,7 @@ window.handleProgramSelect = function(prog, options = {}) {
     }
 
     const progHeaderContent = `
-        <div class="selected-prog-header-wrapper" style="padding: 10px 14px; border-bottom: 1px solid var(--border); background: var(--bg-surface, #fff);">
+        <div class="selected-prog-header-wrapper" style="padding: 10px 14px; border-bottom: 1px solid var(--border); background: var(--surface-1);">
             <div style="display: flex; justify-content: space-between; align-items: center; min-height: 28px; gap: 8px;">
                 <div style="display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1;">
                     <button type="button" class="btn btn-xs btn-outline hide-desktop flex-shrink-0" onclick="switchRegStudioMobileView('progs')" title="Back to Syllabus list" style="padding: 3px 8px; font-size: 11px; font-weight: 700; border-radius: 6px; display: inline-flex; align-items: center; gap: 4px; height: 24px;">
@@ -6336,7 +6336,7 @@ function renderSquadSwitcherHtml(prog) {
             ? `<span onclick="handleRemoveSquad('${prog.id}', '${sqCode}'); event.stopPropagation();" title="Remove Squad ${sqCode}" style="margin-left:5px; cursor:pointer; font-size:13px; line-height:1; opacity:0.8;">&times;</span>` 
             : '';
         return `
-            <button type="button" class="squad-tab-btn ${isActive ? 'active' : ''}" onclick="handleSwitchSquad('${sqCode}')" style="display:inline-flex; align-items:center; gap:5px; padding:4px 10px; border-radius:6px; font-size:11.5px; font-weight:700; cursor:pointer; border:1px solid ${isActive ? 'var(--brand-primary, #3b82f6)' : 'var(--border, #cbd5e1)'}; background:${isActive ? 'var(--brand-primary, #3b82f6)' : '#fff'}; color:${isActive ? '#fff' : 'var(--text-1, #334155)'};">
+            <button type="button" class="squad-tab-btn ${isActive ? 'active' : ''}" onclick="handleSwitchSquad('${sqCode}')" style="display:inline-flex; align-items:center; gap:5px; padding:4px 10px; border-radius:6px; font-size:11.5px; font-weight:700; cursor:pointer; border:1px solid ${isActive ? 'var(--brand-primary, #3b82f6)' : 'var(--border, #cbd5e1)'}; background:${isActive ? 'var(--brand-primary, #3b82f6)' : 'var(--surface-2, #fff)'}; color:${isActive ? '#fff' : 'var(--text-1, #334155)'};">
                 <i class="fas fa-users" style="font-size:10px;"></i>
                 <span>Squad ${sqCode}</span>
                 <span class="badge ${isActive ? 'badge-white' : (isFull ? 'badge-green' : 'badge-neutral')}" style="padding:1px 6px; font-size:10px; border-radius:10px; ${isActive ? 'background:rgba(255,255,255,0.25); color:#fff;' : ''}">${count}/${maxEntries}</span>

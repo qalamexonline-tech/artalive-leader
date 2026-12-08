@@ -1105,6 +1105,12 @@
     border: 1px solid rgba(255,255,255,0.08);
 }
 
+[data-theme="dark"] .toast {
+    background: var(--surface-3, #1e293b);
+    color: var(--ink, #f8fafc);
+    border-color: rgba(255, 255, 255, 0.14);
+}
+
 .toast.dismissing {
     animation: toast-out 180ms ease forwards;
 }
