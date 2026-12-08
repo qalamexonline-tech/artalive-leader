@@ -24,6 +24,40 @@ if (isLiveSupabase && typeof window !== 'undefined' && window.supabase) {
 }
 
 // ------------------------------------------------------------------------------
+// PROJECT ORIGIN ISOLATION GUARD
+// Automatically clears cached FEST_* / JUDGE_NAME_* keys if this browser
+// previously ran against a different Supabase project (prevents cross-client bleed).
+// ------------------------------------------------------------------------------
+(function ensureProjectScopedLocalStorage() {
+    if (typeof localStorage === 'undefined') return;
+    try {
+        const cleanUrl = (typeof FEST_CONFIG !== 'undefined' && FEST_CONFIG.SUPABASE_URL)
+            ? FEST_CONFIG.SUPABASE_URL.replace(/\/rest\/v1\/?$/, '').replace(/\/$/, '')
+            : '';
+        const currentOrigin = (isLiveSupabase && cleanUrl)
+            ? `${cleanUrl}::${(typeof FEST_CONFIG !== 'undefined' && FEST_CONFIG.SECTION_CODE) ? FEST_CONFIG.SECTION_CODE : ''}`
+            : `offline_mock::${(typeof FEST_CONFIG !== 'undefined' && FEST_CONFIG.SECTION_CODE) ? FEST_CONFIG.SECTION_CODE : ''}`;
+        const ORIGIN_KEY = 'FEST_ACTIVE_PROJECT_ORIGIN';
+        const prevOrigin = localStorage.getItem(ORIGIN_KEY);
+        if (prevOrigin && prevOrigin !== currentOrigin) {
+            const keysToRemove = [];
+            for (let i = 0; i < localStorage.length; i++) {
+                const k = localStorage.key(i);
+                if (!k || k === ORIGIN_KEY) continue;
+                if (k.startsWith('FEST_') || k.startsWith('JUDGE_NAME_') || k.startsWith('fest_')) {
+                    keysToRemove.push(k);
+                }
+            }
+            keysToRemove.forEach(k => {
+                try { localStorage.removeItem(k); } catch (_) {}
+            });
+            console.info(`[FestDB] Switched project origin (${prevOrigin} -> ${currentOrigin}); cleared ${keysToRemove.length} stale local cache key(s).`);
+        }
+        localStorage.setItem(ORIGIN_KEY, currentOrigin);
+    } catch (_) {}
+})();
+
+// ------------------------------------------------------------------------------
 // LOCAL MOCK STORE (Partitioned by section code to prevent cross-fest bleed)
 // ------------------------------------------------------------------------------
 const SECTION_SUFFIX = (typeof FEST_CONFIG !== 'undefined' && FEST_CONFIG.SECTION_CODE) 
@@ -479,7 +513,51 @@ function _safeReadMockRaw(key) {
     }
 }
 
+function buildEmptyLiveCacheDb() {
+    return {
+        fest_config: {
+            id: 'current',
+            fest_name: (typeof FEST_CONFIG !== 'undefined' && FEST_CONFIG.FEST_NAME) ? FEST_CONFIG.FEST_NAME : 'Art Alive 2026',
+            submissions_open: true
+        },
+        competition_rules: [],
+        stages: [],
+        judges: [],
+        teams: [],
+        members: [],
+        programs: [],
+        program_registrations: [],
+        scores: [],
+        team_discipline_scores: [],
+        communications: [],
+        schedule_breaks: [],
+        judge_submissions: []
+    };
+}
+
 function getMockDb() {
+    // When live Supabase is configured, never inject demo/starter datasets into local cache.
+    if (isLiveSupabase) {
+        const rawLive = _safeReadMockRaw(MOCK_STORAGE_KEY);
+        if (rawLive) {
+            try {
+                const db = JSON.parse(rawLive);
+                if (db && typeof db === 'object') {
+                    const empty = buildEmptyLiveCacheDb();
+                    Object.keys(empty).forEach(k => {
+                        if (db[k] === undefined || db[k] === null) db[k] = empty[k];
+                    });
+                    _memoryMockDb = db;
+                    return db;
+                }
+            } catch (_) {}
+        }
+        if (_memoryMockDb) return _memoryMockDb;
+        const liveSkeleton = buildEmptyLiveCacheDb();
+        _memoryMockDb = liveSkeleton;
+        return liveSkeleton;
+    }
+
     if (typeof FEST_CONFIG !== 'undefined' && FEST_CONFIG.SECTION_CODE === 'MADRASA') {
         const rawM = _safeReadMockRaw(MOCK_STORAGE_KEY);
         if (rawM) {
@@ -519,15 +597,13 @@ function getMockDb() {
             if (Array.isArray(db.programs) && db.programs.length < 5 && (!SECTION_SUFFIX || SECTION_SUFFIX === '')) {
                 const dataset = buildComprehensiveScenarioDataset();
                 saveMockDb(dataset);
-                if (!isLiveSupabase) {
-                    try {
-                        localStorage.setItem('FEST_PUBLISHED_PROGRAMS', JSON.stringify(['prog-1']));
-                        localStorage.setItem('FEST_SENT_TO_ANNOUNCE', JSON.stringify(['prog-1', 'prog-2', 'prog-5', 'prog-6', 'prog-7']));
-                        localStorage.setItem('FEST_TIE_RESOLUTIONS_MAP', JSON.stringify({
-                            'prog-5': { resolved: true, mode: 'joint', details: 'Joint 1st Place awarded' }
-                        }));
-                    } catch (_) {}
-                }
+                try {
+                    localStorage.setItem('FEST_PUBLISHED_PROGRAMS', JSON.stringify(['prog-1']));
+                    localStorage.setItem('FEST_SENT_TO_ANNOUNCE', JSON.stringify(['prog-1', 'prog-2', 'prog-5', 'prog-6', 'prog-7']));
+                    localStorage.setItem('FEST_TIE_RESOLUTIONS_MAP', JSON.stringify({
+                        'prog-5': { resolved: true, mode: 'joint', details: 'Joint 1st Place awarded' }
+                    }));
+                } catch (_) {}
                 return dataset;
             }
 
@@ -555,18 +631,16 @@ function getMockDb() {
         } catch (e) { /* ignore */ }
     }
     if (_memoryMockDb) return _memoryMockDb;
-    // Default initial seed
+    // Default initial seed (offline mock mode only)
     const initial = buildComprehensiveScenarioDataset();
     saveMockDb(initial);
-    if (!isLiveSupabase) {
-        try {
-            localStorage.setItem('FEST_PUBLISHED_PROGRAMS', JSON.stringify(['prog-1']));
-            localStorage.setItem('FEST_SENT_TO_ANNOUNCE', JSON.stringify(['prog-1', 'prog-2', 'prog-5', 'prog-6', 'prog-7']));
-            localStorage.setItem('FEST_TIE_RESOLUTIONS_MAP', JSON.stringify({
-                'prog-5': { resolved: true, mode: 'joint', details: 'Joint 1st Place awarded' }
-            }));
-        } catch (_) {}
-    }
+    try {
+        localStorage.setItem('FEST_PUBLISHED_PROGRAMS', JSON.stringify(['prog-1']));
+        localStorage.setItem('FEST_SENT_TO_ANNOUNCE', JSON.stringify(['prog-1', 'prog-2', 'prog-5', 'prog-6', 'prog-7']));
+        localStorage.setItem('FEST_TIE_RESOLUTIONS_MAP', JSON.stringify({
+            'prog-5': { resolved: true, mode: 'joint', details: 'Joint 1st Place awarded' }
+        }));
+    } catch (_) {}
     return initial;
 }
 
@@ -861,13 +935,18 @@ const FestDB = {
     // --- Competition Rules ---
     async getRules() {
         let rules = [];
+        let cloudQueryOk = false;
         if (supabaseClient) {
             const { data, error } = await supabaseClient.from('competition_rules').select('*');
             if (error) {
                 console.warn('FestDB.getRules query notice:', error.message);
-                rules = [];
+                rules = (getMockDb().competition_rules || []).slice();
             } else {
+                cloudQueryOk = true;
                 rules = data || [];
+                const db = getMockDb();
+                db.competition_rules = rules;
+                saveMockDb(db);
             }
         } else {
             const db = getMockDb();
@@ -890,8 +969,9 @@ const FestDB = {
             return s !== 'general' && s !== 'public zone' && s !== 'public';
         });
 
-        // Self-Healing Guarantee: If competition_rules table is completely empty, auto-seed initial default sections
-        if (!rules || rules.length === 0) {
+        // Only auto-seed when offline mock mode is active, OR when live cloud query succeeded with 0 rules
+        // AND members already exist with sections that lack rules (never resurrect deleted defaults on query error).
+        if ((!rules || rules.length === 0) && (!supabaseClient || cloudQueryOk)) {
             const detectedSecs = new Set();
             try {
                 if (supabaseClient) {
@@ -919,43 +999,45 @@ const FestDB = {
                     max_free_items: 4,
                     group_exempt: false
                 }));
-            } else {
+            } else if (!supabaseClient) {
                 missing = [
                     { section: 'Junior', max_stage_items: 2, max_non_stage_items: 3, max_group_items: 4, max_free_items: 4, group_exempt: false },
                     { section: 'Senior', max_stage_items: 3, max_non_stage_items: 4, max_group_items: 4, max_free_items: 4, group_exempt: false }
                 ];
             }
 
-            if (supabaseClient) {
-                try {
-                    const { data: seeded } = await supabaseClient.from('competition_rules').upsert(missing, { onConflict: 'section' }).select();
-                    if (seeded && seeded.length) {
-                        seeded.forEach(sr => {
-                            if (!rules.some(r => (r.section || '').toLowerCase() === (sr.section || '').toLowerCase())) {
-                                rules.push(sr);
-                            }
-                        });
+            if (missing.length > 0) {
+                if (supabaseClient) {
+                    try {
+                        const { data: seeded } = await supabaseClient.from('competition_rules').upsert(missing, { onConflict: 'section' }).select();
+                        if (seeded && seeded.length) {
+                            seeded.forEach(sr => {
+                                if (!rules.some(r => (r.section || '').toLowerCase() === (sr.section || '').toLowerCase())) {
+                                    rules.push(sr);
+                                }
+                            });
+                        }
+                    } catch(e) {
+                        console.warn('Auto-seed default competition rules notice:', e);
                     }
-                } catch(e) {
-                    console.warn('Auto-seed default competition rules notice:', e);
+                } else {
+                    const db = getMockDb();
+                    missing.forEach(m => {
+                        const obj = { id: 'rule-' + m.section.toLowerCase(), ...m };
+                        rules.push(obj);
+                        if (!db.competition_rules) db.competition_rules = [];
+                        db.competition_rules.push(obj);
+                    });
+                    saveMockDb(db);
                 }
-            } else {
-                const db = getMockDb();
-                missing.forEach(m => {
-                    const obj = { id: 'rule-' + m.section.toLowerCase(), ...m };
-                    rules.push(obj);
-                    if (!db.competition_rules) db.competition_rules = [];
-                    db.competition_rules.push(obj);
-                });
-                saveMockDb(db);
-            }
 
-            // Always guarantee in memory
-            missing.forEach(m => {
-                if (!rules.some(r => (r.section || '').toLowerCase() === (m.section || '').toLowerCase())) {
-                    rules.push({ id: 'rule-' + m.section.toLowerCase(), ...m });
-                }
-            });
+                // Guarantee in memory for the seeded entries
+                missing.forEach(m => {
+                    if (!rules.some(r => (r.section || '').toLowerCase() === (m.section || '').toLowerCase())) {
+                        rules.push({ id: 'rule-' + m.section.toLowerCase(), ...m });
+                    }
+                });
+            }
         }
 
         return rules;
@@ -1027,18 +1109,15 @@ const FestDB = {
         if (!section) return;
         const secTrim = section.trim();
         if (supabaseClient) {
+            const { error: delErr } = await supabaseClient.from('competition_rules').delete().ilike('section', secTrim);
+            if (delErr) throw delErr;
             try {
-                await supabaseClient.from('competition_rules').delete().ilike('section', secTrim);
-                try {
-                    const { data: fc } = await supabaseClient.from('fest_config').select('categories').eq('id', 'current').single();
-                    if (fc && Array.isArray(fc.categories)) {
-                        const updatedCats = fc.categories.filter(c => (c || '').toLowerCase() !== secTrim.toLowerCase());
-                        await supabaseClient.from('fest_config').update({ categories: updatedCats }).eq('id', 'current');
-                    }
-                } catch (_) {}
-            } catch (err) {
-                console.warn("Could not delete rule in Supabase:", err.message);
-            }
+                const { data: fc } = await supabaseClient.from('fest_config').select('categories').eq('id', 'current').single();
+                if (fc && Array.isArray(fc.categories)) {
+                    const updatedCats = fc.categories.filter(c => (c || '').toLowerCase() !== secTrim.toLowerCase());
+                    await supabaseClient.from('fest_config').update({ categories: updatedCats }).eq('id', 'current');
+                }
+            } catch (_) {}
         }
         const db = getMockDb();
         if (db.competition_rules) {
@@ -1133,6 +1212,53 @@ const FestDB = {
     },
 
     // --- Teams ---
+    async getSystemConfig(key) {
+        if (!key) return null;
+        if (supabaseClient && !this._supabaseCommsTableMissing) {
+            try {
+                const { data, error } = await supabaseClient
+                    .from('communications')
+                    .select('message')
+                    .eq('id', `sys_${key}`)
+                    .limit(1);
+                if (!error && data && data.length > 0 && data[0].message !== undefined && data[0].message !== null) {
+                    const parsed = typeof data[0].message === 'string' ? JSON.parse(data[0].message) : data[0].message;
+                    try { localStorage.setItem(key, JSON.stringify(parsed)); } catch (_) {}
+                    return parsed;
+                }
+            } catch (_) {}
+        }
+        try {
+            const raw = localStorage.getItem(key);
+            return raw ? JSON.parse(raw) : null;
+        } catch (_) {
+            return null;
+        }
+    },
+
+    async setSystemConfig(key, value) {
+        if (!key) return null;
+        try {
+            localStorage.setItem(key, JSON.stringify(value));
+        } catch (_) {}
+        if (supabaseClient && !this._supabaseCommsTableMissing) {
+            try {
+                await supabaseClient.from('communications').upsert({
+                    id: `sys_${key}`,
+                    sender_role: 'admin',
+                    sender_id: 'admin',
+                    sender_name: 'Central Admin',
+                    recipient_type: 'system_sync',
+                    title: key,
+                    message: JSON.stringify(value),
+                    priority: 'normal',
+                    type: 'notification'
+                });
+            } catch (_) {}
+        }
+        return value;
+    },
+
     async getTeams() {
         let teams = [];
         if (supabaseClient) {
@@ -1143,6 +1269,22 @@ const FestDB = {
                 const db = getMockDb();
                 db.teams = teams;
                 saveMockDb(db);
+                // Sync team ordering across devices if present in communications
+                if (!this._supabaseCommsTableMissing) {
+                    try {
+                        const { data: orderRow } = await supabaseClient
+                            .from('communications')
+                            .select('message')
+                            .eq('id', 'sys_teams_order')
+                            .limit(1);
+                        if (orderRow && orderRow.length > 0 && orderRow[0].message) {
+                            const parsedOrder = typeof orderRow[0].message === 'string' ? JSON.parse(orderRow[0].message) : orderRow[0].message;
+                            if (Array.isArray(parsedOrder) && parsedOrder.length > 0) {
+                                try { localStorage.setItem('FEST_TEAMS_ORDER', JSON.stringify(parsedOrder)); } catch (_) {}
+                            }
+                        }
+                    } catch (_) {}
+                }
             } catch (err) {
                 console.warn('Could not fetch teams from Supabase, loading from local cache:', err);
                 teams = (getMockDb().teams || []);
@@ -1205,6 +1347,21 @@ const FestDB = {
             try {
                 await supabaseClient.from('fest_config').upsert({ id: 'current', team_order: orderedTeamIds });
             } catch (_) {}
+            if (!this._supabaseCommsTableMissing) {
+                try {
+                    await supabaseClient.from('communications').upsert({
+                        id: 'sys_teams_order',
+                        sender_role: 'admin',
+                        sender_id: 'admin',
+                        sender_name: 'Central Admin',
+                        recipient_type: 'system_sync',
+                        title: 'Teams Order',
+                        message: JSON.stringify(orderedTeamIds),
+                        priority: 'normal',
+                        type: 'notification'
+                    });
+                } catch (_) {}
+            }
         }
 
         this.broadcastRealtime('TEAMS_ORDER_CHANGED', { order: orderedTeamIds });
@@ -1218,11 +1375,17 @@ const FestDB = {
                 .delete()
                 .eq('id', teamId);
             if (error) throw error;
-            return true;
         }
         const db = getMockDb();
         db.teams = (db.teams || []).filter(t => t.id !== teamId);
         saveMockDb(db);
+        try {
+            const order = this.getTeamOrder();
+            if (Array.isArray(order)) {
+                const filteredOrder = order.filter(x => String(x) !== String(teamId));
+                localStorage.setItem('FEST_TEAMS_ORDER', JSON.stringify(filteredOrder));
+            }
+        } catch (_) {}
         return true;
     },
 
@@ -1440,7 +1603,6 @@ const FestDB = {
             // Delete all members
             const { error } = await supabaseClient.from('members').delete().not('id', 'is', null);
             if (error) throw error;
-            return true;
         }
         const db = getMockDb();
         db.members = [];
@@ -1452,20 +1614,21 @@ const FestDB = {
 
     // --- Stages ---
     async getStages() {
-        let stagesList = [];
         if (supabaseClient) {
             try {
                 const { data, error } = await supabaseClient.from('stages').select('*').order('name');
-                if (!error && data) stagesList = data;
+                if (error) throw error;
+                const stagesList = Array.isArray(data) ? data : [];
+                const db = getMockDb();
+                db.stages = stagesList;
+                saveMockDb(db);
+                return stagesList;
             } catch (err) {
-                console.warn('Could not fetch stages from Supabase, checking local store:', err);
+                console.warn('Could not fetch stages from Supabase, loading from local cache:', err);
             }
         }
-        if (stagesList.length === 0) {
-            const db = getMockDb();
-            stagesList = db.stages || [];
-        }
-        return stagesList;
+        const db = getMockDb();
+        return db.stages || [];
     },
 
     async createStage(name) {
@@ -1500,31 +1663,17 @@ const FestDB = {
     },
 
     async deleteStage(stageId, stageName = null) {
+        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(stageId || '');
         if (supabaseClient) {
-            try {
-                if (stageId && stageName) {
-                    const { error } = await supabaseClient
-                        .from('stages')
-                        .delete()
-                        .or(`id.eq.${stageId},name.eq.${stageName}`);
-                    if (error) {
-                        await supabaseClient.from('stages').delete().eq('id', stageId);
-                        if (stageName) await supabaseClient.from('stages').delete().eq('name', stageName);
-                    }
-                } else if (stageId) {
-                    const { error } = await supabaseClient.from('stages').delete().eq('id', stageId);
-                    if (error) throw error;
-                } else if (stageName) {
-                    const { error } = await supabaseClient.from('stages').delete().eq('name', stageName);
-                    if (error) throw error;
-                }
-            } catch (err) {
-                console.warn('Could not delete stage from Supabase:', err);
-                if (stageName) {
-                    try {
-                        await supabaseClient.from('stages').delete().eq('name', stageName);
-                    } catch (_) {}
-                }
+            if (isUuid) {
+                const { error } = await supabaseClient.from('stages').delete().eq('id', stageId);
+                if (error) throw error;
+            } else if (stageName) {
+                const { error } = await supabaseClient.from('stages').delete().eq('name', stageName);
+                if (error) throw error;
+            } else if (stageId) {
+                const { error } = await supabaseClient.from('stages').delete().eq('id', stageId);
+                if (error) throw error;
             }
         }
 
@@ -1638,11 +1787,19 @@ const FestDB = {
         if (supabaseClient) {
             try {
                 const { data, error } = await supabaseClient.from('judges').select('*').order('name');
-                if (!error && Array.isArray(data)) {
-                    return data.map(j => this._formatJudgeRecord(j));
+                if (error) throw error;
+                if (Array.isArray(data)) {
+                    const formatted = data.map(j => this._formatJudgeRecord(j));
+                    const db = getMockDb();
+                    db.judges = formatted;
+                    saveMockDb(db);
+                    try {
+                        localStorage.setItem('FEST_REGISTERED_JUDGES', JSON.stringify(formatted.map(j => j.name).filter(Boolean)));
+                    } catch (_) {}
+                    return formatted;
                 }
             } catch (err) {
-                console.warn('Could not fetch judges from Supabase, checking local:', err);
+                console.warn('Could not fetch judges from Supabase, loading from local cache:', err);
             }
         }
         const db = getMockDb();
@@ -1754,20 +1911,16 @@ const FestDB = {
 
     async deleteJudge(judgeId, judgeName = null) {
         if (supabaseClient) {
-            try {
-                const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(judgeId || '');
-                if (isUuid) {
-                    await supabaseClient.from('judges').delete().eq('id', judgeId);
-                } else if (judgeName) {
-                    await supabaseClient.from('judges').delete().eq('name', judgeName);
-                }
-            } catch (err) {
-                console.warn('Could not delete judge from Supabase:', err);
-                if (judgeName) {
-                    try {
-                        await supabaseClient.from('judges').delete().eq('name', judgeName);
-                    } catch (_) {}
-                }
+            const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(judgeId || '');
+            if (isUuid) {
+                const { error } = await supabaseClient.from('judges').delete().eq('id', judgeId);
+                if (error) throw error;
+            } else if (judgeName) {
+                const { error } = await supabaseClient.from('judges').delete().ilike('name', judgeName.trim());
+                if (error) throw error;
+            } else if (judgeId) {
+                const { error } = await supabaseClient.from('judges').delete().eq('id', judgeId);
+                if (error) throw error;
             }
         }
         const db = getMockDb();
@@ -1849,13 +2002,14 @@ const FestDB = {
         const pubSet = this.getPublishedProgramIds();
         let tieMap = this.getTieResolutionsMap();
         const lotMap = this.getRequiresLotMap();
-        const sentSet = this.getSentToAnnounceProgramIds();
+        let sentSet = this.getSentToAnnounceProgramIds();
         const durMap = this.getDurationMinutesMap();
         let keysMap = this.getAssignedJudgeKeysMap();
         let quotaMap = this.getQuotaTypesMap();
         let ptsMap = this.getPointsAttributionMap();
         let fmtMap = this.getFormatMap();
         let maxSquadsMap = this.getMaxSquadsMap();
+        let hasRemoteSentToAnnounce = false;
 
         // Cross-client cloud sync: fetch persistent tie resolutions, assigned judge keys, quota types, points attribution & formats from Supabase communications table
         if (supabaseClient && !this._supabaseCommsTableMissing) {
@@ -1863,7 +2017,7 @@ const FestDB = {
                 const { data: commsData } = await supabaseClient
                     .from('communications')
                     .select('id, message')
-                    .in('id', ['sys_tie_resolutions', 'sys_assigned_judge_keys', 'sys_program_quota_types', 'sys_program_points_attribution', 'sys_program_formats', 'sys_program_max_squads', 'sys_general_mode']);
+                    .in('id', ['sys_tie_resolutions', 'sys_assigned_judge_keys', 'sys_program_quota_types', 'sys_program_points_attribution', 'sys_program_formats', 'sys_program_max_squads', 'sys_general_mode', 'sys_sent_to_announce']);
                 if (commsData && commsData.length > 0) {
                     commsData.forEach(row => {
                         if (row.id === 'sys_tie_resolutions' && row.message) {
@@ -1878,7 +2032,7 @@ const FestDB = {
                             try {
                                 const remoteKeys = typeof row.message === 'string' ? JSON.parse(row.message) : row.message;
                                 if (remoteKeys && typeof remoteKeys === 'object') {
-                                    keysMap = { ...keysMap, ...remoteKeys };
+                                    keysMap = remoteKeys;
                                     this.saveAssignedJudgeKeysMap(keysMap, false);
                                 }
                             } catch (_) {}
@@ -1886,7 +2040,7 @@ const FestDB = {
                             try {
                                 const remoteQuota = typeof row.message === 'string' ? JSON.parse(row.message) : row.message;
                                 if (remoteQuota && typeof remoteQuota === 'object') {
-                                    quotaMap = { ...quotaMap, ...remoteQuota };
+                                    quotaMap = remoteQuota;
                                     this.saveQuotaTypesMap(quotaMap);
                                 }
                             } catch (_) {}
@@ -1894,7 +2048,7 @@ const FestDB = {
                             try {
                                 const remotePts = typeof row.message === 'string' ? JSON.parse(row.message) : row.message;
                                 if (remotePts && typeof remotePts === 'object') {
-                                    ptsMap = { ...ptsMap, ...remotePts };
+                                    ptsMap = remotePts;
                                     this.savePointsAttributionMap(ptsMap);
                                 }
                             } catch (_) {}
@@ -1902,7 +2056,7 @@ const FestDB = {
                             try {
                                 const remoteFmt = typeof row.message === 'string' ? JSON.parse(row.message) : row.message;
                                 if (remoteFmt && typeof remoteFmt === 'object') {
-                                    fmtMap = { ...fmtMap, ...remoteFmt };
+                                    fmtMap = remoteFmt;
                                     this.saveFormatMap(fmtMap);
                                 }
                             } catch (_) {}
@@ -1910,8 +2064,17 @@ const FestDB = {
                             try {
                                 const remoteSquads = typeof row.message === 'string' ? JSON.parse(row.message) : row.message;
                                 if (remoteSquads && typeof remoteSquads === 'object') {
-                                    maxSquadsMap = { ...maxSquadsMap, ...remoteSquads };
+                                    maxSquadsMap = remoteSquads;
                                     this.saveMaxSquadsMap(maxSquadsMap);
+                                }
+                            } catch (_) {}
+                        } else if (row.id === 'sys_sent_to_announce' && row.message) {
+                            try {
+                                const remoteSent = typeof row.message === 'string' ? JSON.parse(row.message) : row.message;
+                                if (Array.isArray(remoteSent)) {
+                                    hasRemoteSentToAnnounce = true;
+                                    sentSet = new Set(remoteSent);
+                                    this.saveSentToAnnounceProgramIds(sentSet);
                                 }
                             } catch (_) {}
                         } else if (row.id === 'sys_general_mode' && row.message) {
@@ -2880,28 +3043,112 @@ const FestDB = {
         return true;
     },
 
-    async deleteProgram(id) {
-        if (supabaseClient) {
+    _cleanupDeletedProgramCaches(programIds, programCodes = []) {
+        const idSet = new Set((programIds || []).filter(Boolean).map(String));
+        if (idSet.size === 0) return;
+
+        const db = getMockDb();
+        const remainingProgs = (db.programs || []).filter(x => !idSet.has(String(x.id)));
+        const remainingCodes = new Set(remainingProgs.map(x => x.code).filter(Boolean).map(String));
+        const safeCodesToRemove = (programCodes || []).filter(c => c && !remainingCodes.has(String(c))).map(String);
+        const keysToPurge = new Set([...idSet, ...safeCodesToRemove]);
+
+        db.programs = remainingProgs;
+        db.program_registrations = (db.program_registrations || []).filter(x => !idSet.has(String(x.program_id)));
+        db.scores = (db.scores || []).filter(x => !idSet.has(String(x.program_id)));
+        db.judge_submissions = (db.judge_submissions || []).filter(x => !idSet.has(String(x.program_id)));
+        saveMockDb(db);
+
+        try {
+            const pubSet = this.getPublishedProgramIds();
+            keysToPurge.forEach(k => pubSet.delete(k));
+            this.savePublishedProgramIds(pubSet);
+        } catch (_) {}
+
+        try {
+            const sentSet = this.getSentToAnnounceProgramIds();
+            keysToPurge.forEach(k => sentSet.delete(k));
+            this.saveSentToAnnounceProgramIds(sentSet);
+        } catch (_) {}
+
+        const cleanMap = (getter, saver, syncCommsId = null) => {
             try {
-                await supabaseClient.from('judge_submissions').delete().eq('program_id', id);
-                await supabaseClient.from('scores').delete().eq('program_id', id);
-                await supabaseClient.from('program_registrations').delete().eq('program_id', id);
-            } catch (cleanupErr) {
-                console.warn('Pre-delete cleanup warning for program:', id, cleanupErr);
-            }
+                const map = getter.call(this);
+                let changed = false;
+                keysToPurge.forEach(k => {
+                    if (Object.prototype.hasOwnProperty.call(map, k)) {
+                        delete map[k];
+                        changed = true;
+                    }
+                });
+                if (changed) {
+                    saver.call(this, map, false);
+                    if (syncCommsId && supabaseClient && !this._supabaseCommsTableMissing) {
+                        supabaseClient.from('communications').upsert({
+                            id: syncCommsId,
+                            sender_role: 'admin',
+                            sender_id: 'admin',
+                            sender_name: 'Central Admin',
+                            recipient_type: 'system_sync',
+                            title: syncCommsId,
+                            message: JSON.stringify(map),
+                            priority: 'normal',
+                            type: 'notification'
+                        }).then(() => {}, () => {});
+                    }
+                }
+            } catch (_) {}
+        };
+
+        cleanMap(this.getTieResolutionsMap, this.saveTieResolutionsMap, 'sys_tie_resolutions');
+        cleanMap(this.getRequiresLotMap, this.saveRequiresLotMap);
+        cleanMap(this.getDurationMinutesMap, this.saveDurationMinutesMap);
+        cleanMap(this.getAssignedJudgeKeysMap, this.saveAssignedJudgeKeysMap, 'sys_assigned_judge_keys');
+        cleanMap(this.getFormatMap, this.saveFormatMap, 'sys_program_formats');
+        cleanMap(this.getQuotaTypesMap, this.saveQuotaTypesMap, 'sys_program_quota_types');
+        cleanMap(this.getPointsAttributionMap, this.savePointsAttributionMap, 'sys_program_points_attribution');
+        cleanMap(this.getMaxSquadsMap, this.saveMaxSquadsMap, 'sys_program_max_squads');
+
+        try {
+            const sqMap = this.getSquadsMap();
+            let sqChanged = false;
+            Object.keys(sqMap).forEach(k => {
+                for (const pid of idSet) {
+                    if (k.startsWith(`${pid}_`)) {
+                        delete sqMap[k];
+                        sqChanged = true;
+                        break;
+                    }
+                }
+            });
+            if (sqChanged) this.saveSquadsMap(sqMap);
+        } catch (_) {}
+    },
+
+    async deleteProgram(id) {
+        const dbSnapshot = getMockDb();
+        const existingProg = (dbSnapshot.programs || []).find(x => String(x.id) === String(id))
+            || (typeof gPrograms !== 'undefined' && Array.isArray(gPrograms) ? gPrograms.find(x => String(x.id) === String(id)) : null);
+        const targetCode = existingProg && existingProg.code ? [existingProg.code] : [];
+
+        if (supabaseClient) {
+            const isMissingTableErr = (err) => err && (err.code === '42P01' || err.status === 404);
+            const { error: jsubErr } = await supabaseClient.from('judge_submissions').delete().eq('program_id', id);
+            if (jsubErr && !isMissingTableErr(jsubErr)) throw jsubErr;
+            const { error: scErr } = await supabaseClient.from('scores').delete().eq('program_id', id);
+            if (scErr) throw scErr;
+            const { error: regErr } = await supabaseClient.from('program_registrations').delete().eq('program_id', id);
+            if (regErr) throw regErr;
+
             const { error } = await supabaseClient.from('programs').delete().eq('id', id);
             if (error) throw error;
+            this._cleanupDeletedProgramCaches([id], targetCode);
             if (typeof this.broadcastRealtime === 'function') {
                 this.broadcastRealtime('PROGRAM_DELETED', { id });
             }
             return true;
         }
-        const db = getMockDb();
-        db.programs = (db.programs || []).filter(x => x.id !== id);
-        db.program_registrations = (db.program_registrations || []).filter(x => x.program_id !== id);
-        db.scores = (db.scores || []).filter(x => x.program_id !== id);
-        db.judge_submissions = (db.judge_submissions || []).filter(x => x.program_id !== id);
-        saveMockDb(db);
+        this._cleanupDeletedProgramCaches([id], targetCode);
         if (typeof this.broadcastRealtime === 'function') {
             this.broadcastRealtime('PROGRAM_DELETED', { id });
         }
@@ -2909,14 +3156,18 @@ const FestDB = {
     },
 
     async deleteAllDraftPrograms() {
+        const dbSnapshot = getMockDb();
+        const draftProgs = (dbSnapshot.programs || []).filter(p => p.status === 'draft');
+        const draftIds = draftProgs.map(p => p.id).filter(Boolean);
+        const draftCodes = draftProgs.map(p => p.code).filter(Boolean);
+
         if (supabaseClient) {
             const { error } = await supabaseClient.from('programs').delete().eq('status', 'draft');
             if (error) throw error;
+            this._cleanupDeletedProgramCaches(draftIds, draftCodes);
             return true;
         }
-        const db = getMockDb();
-        db.programs = (db.programs || []).filter(p => p.status !== 'draft');
-        saveMockDb(db);
+        this._cleanupDeletedProgramCaches(draftIds, draftCodes);
         return true;
     },
 
@@ -3799,13 +4050,12 @@ const FestDB = {
 
     async deleteJudgeSubmission(programId, judgeKey) {
         if (supabaseClient) {
-            try {
-                await supabaseClient
-                    .from('judge_submissions')
-                    .delete()
-                    .match({ program_id: programId, judge_key: judgeKey });
-            } catch (err) {
-                console.warn("Could not delete judge_submission in Supabase:", err.message);
+            const { error } = await supabaseClient
+                .from('judge_submissions')
+                .delete()
+                .match({ program_id: programId, judge_key: judgeKey });
+            if (error && error.code !== '42P01' && error.status !== 404) {
+                throw error;
             }
         }
         const db = getMockDb();
@@ -4395,10 +4645,27 @@ const FestDB = {
     },
 
     async markProgramSentToAnnounce(progId, isSent = true) {
-        const sentSet = this.getSentToAnnounceProgramIds();
+        let sentSet = this.getSentToAnnounceProgramIds();
         const db = getMockDb();
         const p = (db.programs || []).find(x => x.id === progId || x.code === progId)
             || (typeof gPrograms !== 'undefined' && Array.isArray(gPrograms) ? gPrograms.find(x => x.id === progId || x.code === progId) : null);
+
+        // Fetch latest remote sent set from Supabase first so stale device localStorage doesn't overwrite it
+        if (supabaseClient && !this._supabaseCommsTableMissing) {
+            try {
+                const { data: commsData, error: commsErr } = await supabaseClient
+                    .from('communications')
+                    .select('message')
+                    .eq('id', 'sys_sent_to_announce')
+                    .limit(1);
+                if (!commsErr && commsData && commsData.length > 0 && commsData[0].message) {
+                    const remoteArr = typeof commsData[0].message === 'string' ? JSON.parse(commsData[0].message) : commsData[0].message;
+                    if (Array.isArray(remoteArr)) {
+                        sentSet = new Set(remoteArr);
+                    }
+                }
+            } catch (_) {}
+        }
 
         if (isSent) {
             sentSet.add(progId);
@@ -4415,6 +4682,23 @@ const FestDB = {
         if (p) {
             p.sent_to_announce = !!isSent;
             saveMockDb(db);
+        }
+
+        // Persist centrally in Supabase communications for cross-device sync
+        if (supabaseClient && !this._supabaseCommsTableMissing) {
+            try {
+                await supabaseClient.from('communications').upsert({
+                    id: 'sys_sent_to_announce',
+                    sender_role: 'admin',
+                    sender_id: 'admin',
+                    sender_name: 'Central Admin',
+                    recipient_type: 'system_sync',
+                    title: 'Sent To Announce Set',
+                    message: JSON.stringify(Array.from(sentSet)),
+                    priority: 'normal',
+                    type: 'notification'
+                });
+            } catch (_) {}
         }
 
         // Broadcast cross-client / cross-device realtime notification
@@ -4506,7 +4790,7 @@ const FestDB = {
                     try {
                         const remoteMap = typeof data[0].message === 'string' ? JSON.parse(data[0].message) : data[0].message;
                         if (remoteMap && typeof remoteMap === 'object') {
-                            localMap = { ...localMap, ...remoteMap };
+                            localMap = remoteMap;
                             this.saveTieResolutionsMap(localMap);
                         }
                     } catch (_) {}
@@ -4522,7 +4806,7 @@ const FestDB = {
         const p = (db.programs || []).find(x => x.id === progId || x.code === progId)
             || (typeof gPrograms !== 'undefined' && Array.isArray(gPrograms) ? gPrograms.find(x => x.id === progId || x.code === progId) : null);
 
-        // Fetch latest remote tie map from Supabase to merge, ensuring cross-client synchronization
+        // Fetch latest remote tie map from Supabase authoritatively so deleted ties on other devices never resurrect
         if (supabaseClient && !this._supabaseCommsTableMissing) {
             try {
                 const { data: commsData, error: commsErr } = await supabaseClient
@@ -4534,7 +4818,7 @@ const FestDB = {
                     try {
                         const remoteMap = typeof commsData[0].message === 'string' ? JSON.parse(commsData[0].message) : commsData[0].message;
                         if (remoteMap && typeof remoteMap === 'object') {
-                            tieMap = { ...remoteMap, ...tieMap };
+                            tieMap = { ...remoteMap };
                         }
                     } catch (_) {}
                 }

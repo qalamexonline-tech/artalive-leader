@@ -1426,6 +1426,11 @@ async function refreshAllData(showLoading = true) {
         // In-memory sync of all festival config (submissions, blind judging, ties, points scope)
         syncAllSettingsFromConfig(gFestConfig);
 
+        // Sync custom programme categories from cloud across admin devices
+        if (typeof FestDB !== 'undefined' && typeof FestDB.getSystemConfig === 'function') {
+            FestDB.getSystemConfig('fest_prog_categories').catch(() => {});
+        }
+
         // Update all team select dropdowns (discipline adjustments, leaders, roster)
         updateTeamDropdowns();
 
@@ -8656,10 +8661,14 @@ async function deleteJudgeFromRegistry(judgeId, judgeName) {
         icon: "fa-user-times"
     });
     if (!confirmed) return;
-    await FestDB.deleteJudge(judgeId, judgeName);
-    showToast(`Evaluator "${judgeName}" removed from pool`, 'info');
-
-    await window.refreshJudgesRegistry?.();
+    try {
+        await FestDB.deleteJudge(judgeId, judgeName);
+        showToast(`Evaluator "${judgeName}" removed from pool`, 'info');
+        await window.refreshJudgesRegistry?.();
+    } catch (err) {
+        console.error('Delete judge failed:', err);
+        showToast(`Failed to remove evaluator "${judgeName}": ${err.message || 'Server error'}`, 'error');
+    }
 }
 
 window.renderDeployJudgeNameInputs = renderDeployJudgeNameInputs;

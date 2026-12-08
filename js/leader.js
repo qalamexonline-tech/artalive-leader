@@ -783,11 +783,21 @@ function loadTeamDraft(forceFromDb = false) {
                         }
                     });
 
-                    // Cross-device sync check: If the central database has more registered entries
-                    // than this device's local draft (e.g. roster was filled on another PC/device),
-                    // discard the stale local draft and pull the authoritative cloud data!
-                    if (myTeamRegs.length > 0 && localCount < myTeamRegs.length) {
-                        console.log(`[SYNC] Central DB has ${myTeamRegs.length} entries but local device draft only has ${localCount}. Auto-syncing from cloud database.`);
+                    // Cross-device sync check:
+                    // 1. If the stored draft has no unsaved edits (!userModified or already isSubmitted),
+                    //    always sync authoritatively from the central database so deletions/edits on other devices appear cleanly.
+                    // 2. Even if userModified is true, if the cloud has newer registration updates than this draft's lastSaved,
+                    //    prefer authoritative cloud data so stale local drafts never resurrect deleted entries.
+                    const latestCloudTs = myTeamRegs.reduce((maxTs, r) => {
+                        const t = new Date(r.updated_at || r.created_at || 0).getTime();
+                        return (!isNaN(t) && t > maxTs) ? t : maxTs;
+                    }, 0);
+                    const draftSavedTs = Number(parsed.lastSaved) || 0;
+                    const hasNewerCloudChanges = latestCloudTs > 0 && draftSavedTs > 0 && latestCloudTs > (draftSavedTs + 2000);
+                    const hasNoUnsavedEdits = !parsed.userModified || !!parsed.isSubmitted;
+
+                    if (hasNoUnsavedEdits || hasNewerCloudChanges || (myTeamRegs.length > 0 && localCount < myTeamRegs.length)) {
+                        console.log(`[SYNC] Syncing leader draft from authoritative cloud database (cloud=${myTeamRegs.length}, local=${localCount}, unsaved=${!!parsed.userModified}, newerCloud=${hasNewerCloudChanges}).`);
                     } else {
                         lDraftRegistrations = {};
                         let draftPurged = false;
@@ -2472,13 +2482,13 @@ async function confirmBatchSubmission() {
 
                 r.status !== 'cancelled' &&
 
-                lTeamMembers.some(m => m.id === r.member_id)
+                lTeamMembers.some(m => String(m.id) === String(r.member_id))
 
             );
 
             const deselectedOldRegs = oldTeamRegs.filter(r => {
 
-                const prog = (lPrograms || []).find(p => p.id === r.program_id);
+                const prog = (lPrograms || []).find(p => String(p.id) === String(r.program_id));
 
                 if (isProgramRegistrationLocked(prog)) {
 
@@ -2488,7 +2498,7 @@ async function confirmBatchSubmission() {
 
                 }
 
-                return !entries.some(e => e.programId === r.program_id && e.memberId === r.member_id);
+                return !entries.some(e => String(e.programId) === String(r.program_id) && String(e.memberId) === String(r.member_id));
 
             });
 
@@ -2513,6 +2523,8 @@ async function confirmBatchSubmission() {
 
 
         lDraftSubmitted = true;
+
+        lDraftUserModified = false;
 
         saveTeamDraft();
 
@@ -2876,18 +2888,11 @@ function hydrateLeaderCache() {
 
 
 
-        // Invalidate stale cache if incomplete (< 113 programs or fewer than 100 published)
-
-        const completedCount = cache.programs.filter(p => (p.status === 'completed' || p.status === 'finished') && (p.is_published === true || p.is_published === 1)).length;
-
-        if (cache.programs.length < 113 || completedCount < 100) {
-
-            console.info('Purging stale leader cache from earlier festival round (< 113 programs completed)...');
-
+        // Invalidate stale cache older than 12 hours so cross-device updates aren't masked by ancient local snapshots
+        if (!cache.timestamp || (Date.now() - Number(cache.timestamp) > 12 * 60 * 60 * 1000)) {
+            console.info('Purging expired leader cache (> 12h old)...');
             try { localStorage.removeItem(getLeaderCacheKey()); } catch (_) {}
-
             return false;
-
         }
 
 
@@ -3330,9 +3335,13 @@ window.addEventListener('DOMContentLoaded', async () => {
 
 function logout() {
 
+    const cacheKey = getLeaderCacheKey();
+
     sessionStorage.removeItem('FEST_SESSION');
 
     try { localStorage.removeItem('FEST_LEADER_SAVED_SESSION'); } catch (_) {}
+
+    try { if (cacheKey) localStorage.removeItem(cacheKey); } catch (_) {}
 
     session = {};
     leaderAppInitialized = false;
@@ -6449,11 +6458,13 @@ window.submitProgramRevision = async function(programId) {
 
 
 
-        // 3. Persist local draft (preserving multi-squad map if applicable)
+        // 3. Mark draft synced with cloud so subsequent cross-device loads don't treat it as unsaved
 
         if (lDraftRegistrations) {
 
-            lDraftUserModified = true;
+            lDraftUserModified = false;
+
+            lDraftSubmitted = true;
 
             saveTeamDraft();
 
