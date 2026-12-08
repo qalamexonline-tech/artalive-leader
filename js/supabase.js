@@ -5745,6 +5745,8 @@ const FestDB = {
         }
     },
 
+    _tableSubscriptions: {},
+
     // --- Realtime Subscriptions ---
     subscribeToChanges(table, callback) {
         if (table === 'communications' && this._supabaseCommsTableMissing) {
@@ -5753,12 +5755,31 @@ const FestDB = {
             return { unsubscribe: () => window.removeEventListener('storage', listener) };
         }
         if (supabaseClient) {
-            return supabaseClient
+            const existing = this._tableSubscriptions[table];
+            if (existing && existing.channel) {
+                // Reuse the already-subscribed channel cleanly without calling .on() after .subscribe()
+                existing.callback = callback;
+                return {
+                    unsubscribe: () => {
+                        existing.callback = null;
+                    }
+                };
+            }
+            const entry = { callback, channel: null };
+            entry.channel = supabaseClient
                 .channel(`public:${table}`)
                 .on('postgres_changes', { event: '*', schema: 'public', table: table }, payload => {
-                    callback(payload);
+                    if (typeof entry.callback === 'function') {
+                        entry.callback(payload);
+                    }
                 })
                 .subscribe();
+            this._tableSubscriptions[table] = entry;
+            return {
+                unsubscribe: () => {
+                    entry.callback = null;
+                }
+            };
         }
         // Mock fallback polling or storage event
         const listener = () => callback({ event: 'MOCK_UPDATE', table });
