@@ -53,14 +53,77 @@ const TimerEngine = {
         return Date.now() + this._clockOffset;
     },
 
-    // Sync server clock via FestDB or HTTP header
+    // Sync server clock via FestDB or HTTP Date header
     async syncServerClock() {
         if (typeof FestDB !== 'undefined' && typeof FestDB.syncServerClock === 'function') {
             try {
                 return await FestDB.syncServerClock();
             } catch (_) {}
         }
+        if (typeof fetch === 'function' && typeof navigator !== 'undefined' && navigator.onLine) {
+            try {
+                const targetUrl = (typeof FEST_CONFIG !== 'undefined' && FEST_CONFIG.SUPABASE_URL)
+                    ? FEST_CONFIG.SUPABASE_URL.replace(/\/rest\/v1\/?$/, '').replace(/\/$/, '')
+                    : ((typeof window !== 'undefined' && window.location && /^https?:/i.test(window.location.protocol)) ? window.location.origin : '');
+                if (targetUrl) {
+                    const t0 = Date.now();
+                    const res = await fetch(targetUrl, { method: 'HEAD', cache: 'no-store' });
+                    const dateHeader = res.headers.get('date');
+                    const t1 = Date.now();
+                    if (dateHeader) {
+                        const sTime = new Date(dateHeader).getTime();
+                        if (!isNaN(sTime) && sTime > 0) {
+                            return this.calibrateWithServerTime(sTime, t1 - t0);
+                        }
+                    }
+                }
+            } catch (_) {}
+        }
         return this._clockOffset;
+    },
+
+    // Strict numeric parser: preserves valid 0 values while rejecting null/empty/NaN/negatives
+    parseNum(val, fallback) {
+        if (val === null || val === undefined || val === '') return fallback;
+        const n = Number(val);
+        return (Number.isFinite(n) && n >= 0) ? n : fallback;
+    },
+
+    // Resolve authoritative standard and grace limits (respects 0 values cleanly)
+    getLimits(timerState = null, program = null) {
+        const parseNum = (val, fallback) => this.parseNum(val, fallback);
+
+        let stdMin = 5;
+        if (timerState && timerState.std_min !== undefined && timerState.std_min !== null && timerState.std_min !== '') {
+            stdMin = parseNum(timerState.std_min, 5);
+        } else if (timerState && timerState.stdMin !== undefined && timerState.stdMin !== null && timerState.stdMin !== '') {
+            stdMin = parseNum(timerState.stdMin, 5);
+        } else if (program && program.std_time_minutes !== undefined && program.std_time_minutes !== null && program.std_time_minutes !== '') {
+            stdMin = parseNum(program.std_time_minutes, 5);
+        }
+
+        let graceMin = 1;
+        if (timerState && timerState.grace_min !== undefined && timerState.grace_min !== null && timerState.grace_min !== '') {
+            graceMin = parseNum(timerState.grace_min, 1);
+        } else if (timerState && timerState.graceMin !== undefined && timerState.graceMin !== null && timerState.graceMin !== '') {
+            graceMin = parseNum(timerState.graceMin, 1);
+        } else if (program && program.grace_time_minutes !== undefined && program.grace_time_minutes !== null && program.grace_time_minutes !== '') {
+            graceMin = parseNum(program.grace_time_minutes, 1);
+        }
+
+        const stdSec = Math.round(stdMin * 60);
+        const graceSec = Math.round(graceMin * 60);
+        const totalAllowed = stdSec + graceSec;
+
+        return { stdMin, graceMin, stdSec, graceSec, totalAllowed };
+    },
+
+    // Format non-negative seconds as MM:SS
+    formatClock(totalSeconds) {
+        const safeSec = Math.max(0, Math.floor(Number(totalSeconds) || 0));
+        const m = Math.floor(safeSec / 60).toString().padStart(2, '0');
+        const s = (safeSec % 60).toString().padStart(2, '0');
+        return `${m}:${s}`;
     },
 
     // Calculate exact elapsed seconds from authoritative timerState
@@ -129,15 +192,9 @@ const TimerEngine = {
         return Math.max(0, baseElapsed + runDelta);
     },
 
-    // Calculate current timer state and visual color classes for standard + grace countdown
-    calculateState(timerState, customNow) {
-        const stdMin = (timerState && (timerState.std_min || timerState.stdMin)) ? (timerState.std_min || timerState.stdMin) : 5;
-        const graceMin = (timerState && (timerState.grace_min !== undefined || timerState.graceMin !== undefined))
-            ? (timerState.grace_min !== undefined ? timerState.grace_min : timerState.graceMin)
-            : 1;
-        const stdSec = stdMin * 60;
-        const graceSec = graceMin * 60;
-        const totalAllowed = stdSec + graceSec;
+    // Calculate current timer state and visual color classes for unified standard + grace countdown
+    calculateState(timerState, customNow, program = null) {
+        const { stdMin, graceMin, stdSec, graceSec, totalAllowed } = this.getLimits(timerState, program);
         const activeCode = (timerState && (timerState.active_code || timerState.activeCode)) ? (timerState.active_code || timerState.activeCode) : "WAITING";
         const activeRegId = (timerState && (timerState.active_registration_id || timerState.activeRegistrationId)) ? (timerState.active_registration_id || timerState.activeRegistrationId) : null;
         const controllerKey = (timerState && timerState.controller_judge_key) ? timerState.controller_judge_key : 'JUDGE01';
@@ -147,23 +204,26 @@ const TimerEngine = {
             : (timerState && timerState.paused ? 'paused' : (timerState && timerState.running ? 'running' : 'idle'));
 
         if (!timerState || status === 'idle') {
-            const m = stdMin.toString().padStart(2, '0');
             return {
                 status: 'idle',
                 running: false,
                 paused: false,
-                digits: `${m}:00`,
+                digits: this.formatClock(totalAllowed),
                 colorClass: "timer-green",
                 statusLabel: `STAGE READY (${stdMin}+${graceMin} MIN)`,
                 activeCode,
                 activeRegistrationId: activeRegId,
                 controllerJudgeKey: controllerKey,
-                remaining: stdSec,
+                remaining: totalAllowed,
                 elapsedSec: 0,
                 isOverdue: false,
                 percentProgress: 0,
                 phase: 'idle',
-                totalAllowed
+                totalAllowed,
+                stdMin,
+                graceMin,
+                stdSec,
+                graceSec
             };
         }
 
@@ -177,38 +237,32 @@ const TimerEngine = {
         let remaining = 0;
         let phase = 'standard';
 
-        if (elapsedSec < stdSec) {
-            // PHASE 1: Standard Performance Countdown (e.g. 5:00 down to 0:00)
-            remaining = stdSec - elapsedSec;
-            const m = Math.floor(remaining / 60).toString().padStart(2, '0');
-            const s = (remaining % 60).toString().padStart(2, '0');
-            digits = `${m}:${s}`;
-
-            if (remaining <= 30) {
-                colorClass = "timer-yellow";
-                statusLabel = isPaused ? "PAUSED (LAST 30s · 1st BELL)" : "WARNING (LAST 30s · 1st BELL)";
-                phase = 'warning';
-            } else {
-                colorClass = "timer-green";
-                statusLabel = isPaused ? `PAUSED (${stdMin}m)` : `STANDARD TIME (${stdMin}m)`;
-                phase = 'standard';
-            }
-        } else if (elapsedSec < totalAllowed) {
-            // PHASE 2: Grace Countdown (e.g. 1:00 down to 0:00)
+        if (elapsedSec < totalAllowed) {
+            // Unified continuous countdown across stdSec + graceSec
             remaining = totalAllowed - elapsedSec;
-            const m = Math.floor(remaining / 60).toString().padStart(2, '0');
-            const s = (remaining % 60).toString().padStart(2, '0');
-            digits = `${m}:${s}`;
-            colorClass = "timer-grace-red";
-            statusLabel = isPaused ? `PAUSED (GRACE +${graceMin}m)` : `GRACE TIME (+${graceMin}m · BELL RUNG)`;
-            phase = 'grace';
+            digits = this.formatClock(remaining);
+
+            if (stdSec > 0 && elapsedSec < stdSec) {
+                const stdRemaining = stdSec - elapsedSec;
+                if (stdRemaining <= 30) {
+                    colorClass = "timer-yellow";
+                    statusLabel = isPaused ? "PAUSED (LAST 30s · 1st BELL)" : "WARNING (LAST 30s · 1st BELL)";
+                    phase = 'warning';
+                } else {
+                    colorClass = "timer-green";
+                    statusLabel = isPaused ? `PAUSED (${stdMin}m)` : `STANDARD TIME (${stdMin}m)`;
+                    phase = 'standard';
+                }
+            } else if (graceSec > 0) {
+                colorClass = "timer-grace-red";
+                statusLabel = isPaused ? `PAUSED (GRACE +${graceMin}m)` : `GRACE TIME (+${graceMin}m · BELL RUNG)`;
+                phase = 'grace';
+            }
         } else {
-            // PHASE 3: Overdue / Time Expired
+            // Overdue / Time Expired
             isOverdue = true;
             const overSec = elapsedSec - totalAllowed;
-            const m = Math.floor(overSec / 60).toString().padStart(2, '0');
-            const s = (overSec % 60).toString().padStart(2, '0');
-            digits = `-${m}:${s}`;
+            digits = `-${this.formatClock(overSec)}`;
             colorClass = isPaused ? "timer-red" : "timer-red timer-blink";
             statusLabel = isPaused ? "PAUSED (TIME OVERDUE)" : "TIME OVERDUE (PENALTY)";
             phase = 'overdue';
@@ -231,15 +285,20 @@ const TimerEngine = {
             isOverdue,
             percentProgress,
             phase,
-            totalAllowed
+            totalAllowed,
+            stdMin,
+            graceMin,
+            stdSec,
+            graceSec
         };
     },
 
     // Builder: Create clean Running state
     createRunningState(opts = {}) {
         const sNow = (typeof opts.customNow === 'number') ? opts.customNow : (typeof opts.startTime === 'number' ? opts.startTime : this.now());
-        const stdMin = opts.stdMin !== undefined ? opts.stdMin : (opts.program ? (opts.program.std_time_minutes || 5) : 5);
-        const graceMin = opts.graceMin !== undefined ? opts.graceMin : (opts.program ? (opts.program.grace_time_minutes !== undefined ? opts.program.grace_time_minutes : 1) : 1);
+        const baseLimits = this.getLimits(null, opts.program);
+        const stdMin = opts.stdMin !== undefined ? this.parseNum(opts.stdMin, baseLimits.stdMin) : baseLimits.stdMin;
+        const graceMin = opts.graceMin !== undefined ? this.parseNum(opts.graceMin, baseLimits.graceMin) : baseLimits.graceMin;
         const activeCode = opts.activeCode || (opts.program ? opts.program.active_code : null);
         const activeRegId = opts.activeRegId || null;
         const controllerKey = (opts.controllerKey || 'JUDGE01').toUpperCase();

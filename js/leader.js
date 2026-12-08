@@ -714,11 +714,12 @@ function syncLockedProgramsToDraft() {
         if (maxSquads > 1) {
             const squadObj = {};
             teamRegs.forEach(r => {
-                const sCode = String(r.squad_code || '1');
+                const sCode = String(r.squad_code || r._squadCode || '1');
+                const mId = String(r.member_id);
                 if (!squadObj[sCode]) squadObj[sCode] = [];
-                squadObj[sCode].push(String(r.member_id));
+                if (!squadObj[sCode].includes(mId)) squadObj[sCode].push(mId);
             });
-            lDraftRegistrations[strProgId] = squadObj;
+            lDraftRegistrations[strProgId] = Object.keys(squadObj).length > 0 ? squadObj : { "1": [] };
         } else {
             lDraftRegistrations[strProgId] = Array.from(new Set(teamRegs.map(r => String(r.member_id))));
         }
@@ -856,7 +857,7 @@ function loadTeamDraft(forceFromDb = false) {
         const mId = String(r.member_id);
         const prog = (lPrograms || []).find(p => String(p.id) === pId);
         const maxSquads = getProgramMaxSquads(prog);
-        const sCode = String(r.squad_code || '1');
+        const sCode = String(r.squad_code || r._squadCode || '1');
         if (maxSquads > 1) {
             if (!lDraftRegistrations[pId] || typeof lDraftRegistrations[pId] !== 'object' || Array.isArray(lDraftRegistrations[pId])) {
                 lDraftRegistrations[pId] = {};
@@ -1825,15 +1826,8 @@ function renderFullRosterAudit() {
 
 
 
-    // Vacant programs
-
-    const vacantPrograms = (lPrograms || []).filter(p => {
-
-        const drafted = lDraftRegistrations[p.id];
-
-        return !Array.isArray(drafted) || drafted.length === 0;
-
-    });
+    // Vacant programs (handles both single-array and multi-squad draft objects)
+    const vacantPrograms = (lPrograms || []).filter(p => getAllDraftMembersForProg(p.id).length === 0);
 
 
 
@@ -2171,9 +2165,10 @@ function renderFullRosterAudit() {
 
         tbody.innerHTML = (lPrograms || []).map(p => {
 
-            const draftedIds = lDraftRegistrations[p.id] || [];
+            const maxSquads = getProgramMaxSquads(p);
+            const draftedIds = getAllDraftMembersForProg(p.id);
 
-            const draftedMembers = draftedIds.map(id => lTeamMembers.find(m => m.id === id)).filter(Boolean);
+            const draftedMembers = draftedIds.map(id => lTeamMembers.find(m => String(m.id) === String(id))).filter(Boolean);
 
             const isVacant = draftedMembers.length === 0;
 
@@ -2193,6 +2188,26 @@ function renderFullRosterAudit() {
 
                 `;
 
+            } else if (maxSquads > 1 && lDraftRegistrations[p.id] && typeof lDraftRegistrations[p.id] === 'object' && !Array.isArray(lDraftRegistrations[p.id])) {
+                const squads = Object.keys(lDraftRegistrations[p.id]).sort((a, b) => parseInt(a, 10) - parseInt(b, 10));
+                candHtml = squads.map(sq => {
+                    const sqMems = (lDraftRegistrations[p.id][sq] || []).map(id => lTeamMembers.find(m => String(m.id) === String(id))).filter(Boolean);
+                    if (sqMems.length === 0) return '';
+                    const chips = sqMems.map(m => `
+                        <span class="badge badge-blue fs-11 font-600 mr-1 mb-1" style="display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px; border-radius: 6px;">
+                            <i class="fas fa-user-circle" style="opacity: 0.65;"></i>
+                            <bdi dir="auto">${escapeHtml(m.name)}</bdi>
+                            <span class="font-mono" style="opacity: 0.8; font-size: 10px;">(${escapeHtml(m.chest_number)})</span>
+                        </span>
+                    `).join('');
+                    return `<div class="mb-1"><span class="badge badge-purple fs-10 font-700 mr-1" style="background: rgba(124, 58, 237, 0.14); color: #7c3aed;">Sq ${escapeHtml(sq)}</span>${chips}</div>`;
+                }).join('') || draftedMembers.map(m => `
+                    <span class="badge badge-blue fs-11 font-600 mr-1 mb-1" style="display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px; border-radius: 6px;">
+                        <i class="fas fa-user-circle" style="opacity: 0.65;"></i>
+                        <bdi dir="auto">${escapeHtml(m.name)}</bdi>
+                        <span class="font-mono" style="opacity: 0.8; font-size: 10px;">(${escapeHtml(m.chest_number)})</span>
+                    </span>
+                `).join('');
             } else {
 
                 candHtml = draftedMembers.map(m => `
@@ -3545,7 +3560,8 @@ window.switchLeaderTab = function(tabId, updateHistory = true) {
 
         if (currentProgram) {
 
-            handleProgramSelect(currentProgram);
+            const freshProg = (lPrograms || []).find(p => String(p.id) === String(currentProgram.id)) || currentProgram;
+            handleProgramSelect(freshProg, { preserveSquad: true });
 
         }
 
@@ -4287,7 +4303,8 @@ async function loadLeaderData(fullReload = true) {
 
         if (currentProgram) {
 
-            handleProgramSelect(currentProgram);
+            const freshProg = (lPrograms || []).find(p => String(p.id) === String(currentProgram.id)) || currentProgram;
+            handleProgramSelect(freshProg, { preserveSquad: true });
 
         }
 
@@ -4757,6 +4774,8 @@ function getProgramTeamStatus(prog) {
     if (!prog) return { status: 'vacant', existingCount: 0, maxEntries: 1, hasRevision: false };
 
     const maxEntries = prog.max_team_entries || prog.group_members_limit || 1;
+    const maxSquads = getProgramMaxSquads(prog);
+    const totalMax = maxEntries * maxSquads;
 
     const isSubOpen = window.lSubmissionsOpen !== false;
 
@@ -4772,13 +4791,19 @@ function getProgramTeamStatus(prog) {
 
         if (currentProgram && String(currentProgram.id) === strProgId && typeof selectedMemberIds !== 'undefined') {
 
-            teamCount = selectedMemberIds.size;
+            let otherSquadsCount = 0;
+            if (maxSquads > 1 && typeof lDraftRegistrations !== 'undefined' && lDraftRegistrations[strProgId] && typeof lDraftRegistrations[strProgId] === 'object' && !Array.isArray(lDraftRegistrations[strProgId])) {
+                Object.entries(lDraftRegistrations[strProgId]).forEach(([sq, arr]) => {
+                    if (String(sq) !== String(window.currentActiveSquad || '1') && Array.isArray(arr)) {
+                        otherSquadsCount += arr.length;
+                    }
+                });
+            }
+            teamCount = selectedMemberIds.size + otherSquadsCount;
 
         } else if (typeof lDraftRegistrations !== 'undefined' && lDraftRegistrations && (strProgId in lDraftRegistrations)) {
 
-            const drafted = lDraftRegistrations[strProgId];
-
-            teamCount = Array.isArray(drafted) ? (new Set(drafted.map(String))).size : 0;
+            teamCount = getAllDraftMembersForProg(strProgId).length;
 
         } else {
 
@@ -4816,7 +4841,7 @@ function getProgramTeamStatus(prog) {
 
 
 
-    const isFull = teamCount >= maxEntries;
+    const isFull = teamCount >= totalMax;
 
     let status = 'vacant';
 
@@ -4826,7 +4851,7 @@ function getProgramTeamStatus(prog) {
 
     else if (teamCount > 0) status = 'partial';
 
-    return { status, existingCount: teamCount, maxEntries, hasRevision, isFull, isPartial: (teamCount > 0 && !isFull) };
+    return { status, existingCount: teamCount, maxEntries: totalMax, perSquadMax: maxEntries, maxSquads, hasRevision, isFull, isPartial: (teamCount > 0 && !isFull) };
 
 }
 
@@ -5262,6 +5287,10 @@ window.renderProgDirectoryTable = function() {
 
 
 
+        const quotaLabel = teamInfo.maxSquads > 1
+            ? `Max ${teamInfo.perSquadMax} &times; ${teamInfo.maxSquads} squads`
+            : `Max ${teamInfo.maxEntries}/team`;
+
         return `
 
             <tr>
@@ -5272,7 +5301,7 @@ window.renderProgDirectoryTable = function() {
 
                 <td><span class="badge badge-neutral">${escapeHtml(p.section || 'General')} · ${escapeHtml(p.type || 'Stage')}</span></td>
 
-                <td>Max ${teamInfo.maxEntries}/team</td>
+                <td>${quotaLabel}</td>
 
                 <td>${statusBadge}</td>
 
@@ -5679,17 +5708,20 @@ window.updateProgramDropdown = updateProgramDropdown;
 
 // Global handler called when selecting a program
 
-window.handleProgramSelect = function(prog) {
+window.handleProgramSelect = function(prog, options = {}) {
 
     const workspace = document.getElementById('progDeskWorkspace');
 
     const emptyHub = document.getElementById('progDeskEmptyHub');
 
-
+    const prevProgId = currentProgram ? String(currentProgram.id) : null;
+    const isSameProg = !!(prog && prevProgId && prevProgId === String(prog.id));
+    const prevSquad = String(window.currentActiveSquad || '1');
 
     if (!prog) {
 
         currentProgram = null;
+        window.currentActiveSquad = '1';
 
         selectedMemberIds.clear();
 
@@ -5711,7 +5743,9 @@ window.handleProgramSelect = function(prog) {
 
     selectedMemberIds.clear();
 
-    currentCandidateFilter = 'matched';
+    if (!options.preserveSquad || !isSameProg) {
+        currentCandidateFilter = 'matched';
+    }
 
     candidateSearchQuery = '';
 
@@ -5753,20 +5787,37 @@ window.handleProgramSelect = function(prog) {
 
 
 
-    if (!window.currentActiveSquad) window.currentActiveSquad = '1';
+    if (options.preserveSquad && isSameProg) {
+        window.currentActiveSquad = prevSquad;
+    } else {
+        window.currentActiveSquad = '1';
+    }
     const maxSquads = getProgramMaxSquads(currentProgram);
 
     // Load drafted candidate IDs for this programme (or auto-select revision requests)
     if (isProgramRegistrationLocked(currentProgram)) {
         // For locked programs, nominations are permanently fixed from confirmed database registrations
-        const lockedRegs = (lAllRegistrations || []).filter(r => 
+        const lockedRegs = (lAllRegistrations || []).filter(r =>
             String(r.program_id) === String(currentProgram.id) &&
             r.status !== 'cancelled' &&
             lTeamMembers.some(m => String(m.id) === String(r.member_id))
         );
         selectedMemberIds.clear();
-        lockedRegs.forEach(r => selectedMemberIds.add(String(r.member_id)));
-        setDraftMembersForSquad(currentProgram.id, window.currentActiveSquad, Array.from(selectedMemberIds));
+        if (maxSquads > 1) {
+            const bySquad = {};
+            lockedRegs.forEach(r => {
+                const sq = String(r.squad_code || '1');
+                if (!bySquad[sq]) bySquad[sq] = [];
+                bySquad[sq].push(String(r.member_id));
+            });
+            for (let sqNum = 1; sqNum <= maxSquads; sqNum++) {
+                setDraftMembersForSquad(currentProgram.id, String(sqNum), bySquad[String(sqNum)] || []);
+            }
+            (bySquad[window.currentActiveSquad] || []).forEach(id => selectedMemberIds.add(String(id)));
+        } else {
+            lockedRegs.forEach(r => selectedMemberIds.add(String(r.member_id)));
+            setDraftMembersForSquad(currentProgram.id, window.currentActiveSquad, Array.from(selectedMemberIds));
+        }
     } else {
         const draftedMemIds = getDraftMembersForSquad(currentProgram.id, window.currentActiveSquad);
         selectedMemberIds.clear();
@@ -5774,10 +5825,11 @@ window.handleProgramSelect = function(prog) {
             draftedMemIds.forEach(id => selectedMemberIds.add(String(id)));
         } else {
             // Auto-select members undergoing revision for this programme so leader can easily resubmit or swap (first time visiting)
-            const revRegs = (lAllRegistrations || []).filter(r => 
+            const revRegs = (lAllRegistrations || []).filter(r =>
                 String(r.program_id) === String(currentProgram.id) &&
                 r.status === 'revision_requested' &&
-                lTeamMembers.some(m => String(m.id) === String(r.member_id))
+                lTeamMembers.some(m => String(m.id) === String(r.member_id)) &&
+                (maxSquads <= 1 || String(r.squad_code || '1') === String(window.currentActiveSquad))
             );
             revRegs.forEach(r => selectedMemberIds.add(String(r.member_id)));
             if (selectedMemberIds.size > 0) {
@@ -6299,25 +6351,40 @@ window.submitProgramRevision = async function(programId) {
 
 
     const maxEntries = prog.max_team_entries || prog.group_members_limit || 1;
+    const maxSquads = getProgramMaxSquads(prog);
+    const totalMax = maxEntries * maxSquads;
 
-    const selectedIds = Array.from(selectedMemberIds);
+    setDraftMembersForSquad(programId, window.currentActiveSquad || '1', Array.from(selectedMemberIds));
+    const revEntries = [];
+    const allSelectedIds = new Set();
 
-
-
-    if (selectedIds.length === 0) {
-
-        showToast("Please select at least one candidate for this event.", "warning");
-
-        return;
-
+    if (maxSquads > 1 && lDraftRegistrations[String(programId)] && typeof lDraftRegistrations[String(programId)] === 'object' && !Array.isArray(lDraftRegistrations[String(programId)])) {
+        for (const [sq, sqIds] of Object.entries(lDraftRegistrations[String(programId)])) {
+            const cleanSq = Array.isArray(sqIds) ? sqIds.map(String) : [];
+            if (cleanSq.length > maxEntries) {
+                showToast(`Too many candidates in Squad ${sq}. Maximum allowed is ${maxEntries}.`, "warning");
+                return;
+            }
+            cleanSq.forEach(memId => {
+                allSelectedIds.add(memId);
+                revEntries.push({ programId, memberId: memId, squadCode: String(sq) });
+            });
+        }
+    } else {
+        const selectedIds = Array.from(selectedMemberIds).map(String);
+        if (selectedIds.length > maxEntries) {
+            showToast(`Too many candidates selected. Maximum allowed is ${maxEntries}.`, "warning");
+            return;
+        }
+        selectedIds.forEach(memId => {
+            allSelectedIds.add(memId);
+            revEntries.push({ programId, memberId: memId, squadCode: '1' });
+        });
     }
 
-    if (selectedIds.length > maxEntries) {
-
-        showToast(`Too many candidates selected. Maximum allowed is ${maxEntries}.`, "warning");
-
+    if (revEntries.length === 0) {
+        showToast("Please select at least one candidate for this event.", "warning");
         return;
-
     }
 
 
@@ -6360,7 +6427,7 @@ window.submitProgramRevision = async function(programId) {
 
         for (const oldReg of oldTeamProgRegs) {
 
-            if (!selectedIds.includes(String(oldReg.member_id))) {
+            if (!allSelectedIds.has(String(oldReg.member_id))) {
 
                 await FestDB.setRegistrationStatus(oldReg.id, 'cancelled');
 
@@ -6370,21 +6437,21 @@ window.submitProgramRevision = async function(programId) {
 
 
 
-        // 2. Submit the revised candidates (auto-confirmed or pending central review)
+        // 2. Submit all revised candidates preserving squad_code
 
-        for (const memId of selectedIds) {
-
-            await FestDB.applyForProgram(programId, memId, session.teamId);
-
+        if (typeof FestDB.batchSubmitTeamRegistrations === 'function') {
+            await FestDB.batchSubmitTeamRegistrations(revEntries, session.teamId);
+        } else {
+            for (const ent of revEntries) {
+                await FestDB.applyForProgram(programId, ent.memberId, session.teamId, ent.squadCode);
+            }
         }
 
 
 
-        // 3. Update local draft
+        // 3. Persist local draft (preserving multi-squad map if applicable)
 
         if (lDraftRegistrations) {
-
-            lDraftRegistrations[String(programId)] = selectedIds;
 
             lDraftUserModified = true;
 
@@ -6652,6 +6719,8 @@ function renderProgramParticipantsRoster(prog) {
 
 
 
+    const maxSquadsRoster = getProgramMaxSquads(prog);
+
     tbody.innerHTML = displayRegs.map(reg => {
 
         const mem = lTeamMembers.find(m => m.id === reg.member_id) || {};
@@ -6686,7 +6755,9 @@ function renderProgramParticipantsRoster(prog) {
 
             : `<span class="text-muted font-mono fs-12">&mdash;</span>`;
 
-
+        const squadChip = maxSquadsRoster > 1
+            ? ` <span class="badge badge-purple fs-10 font-700" style="background: rgba(124, 58, 237, 0.14); color: #7c3aed; padding: 2px 6px; border-radius: 5px;">Sq ${escapeHtml(String(reg.squad_code || reg._squadCode || '1'))}</span>`
+            : '';
 
         return `
 
@@ -6698,7 +6769,7 @@ function renderProgramParticipantsRoster(prog) {
 
                 <td>
 
-                    <div class="font-700 text-0 fs-13">${escapeHtml(mem.name || 'Candidate')}</div>
+                    <div class="font-700 text-0 fs-13">${escapeHtml(mem.name || 'Candidate')}${squadChip}</div>
 
                 </td>
 
@@ -6754,7 +6825,9 @@ function renderProgramParticipantsRoster(prog) {
 
                 : `<span class="badge badge-neutral font-mono fs-11 text-muted" style="padding: 3px 8px; border-radius: 6px;">LOT &mdash;</span>`;
 
-
+            const mobSquadChip = maxSquadsRoster > 1
+                ? `<span class="badge badge-purple fs-10 font-700" style="background: rgba(124, 58, 237, 0.14); color: #7c3aed; padding: 2px 6px; border-radius: 5px;">Squad ${escapeHtml(String(reg.squad_code || reg._squadCode || '1'))}</span>`
+                : '';
 
             return `
 
@@ -6765,6 +6838,8 @@ function renderProgramParticipantsRoster(prog) {
                         <div class="flex items-c gap-2 min-w-0">
 
                             ${lotBadge}
+
+                            ${mobSquadChip}
 
                             <span class="font-mono font-800 text-blue fs-13">#${escapeHtml(mem.chest_number || '—')}</span>
 
@@ -7508,6 +7583,11 @@ function renderMemberCards() {
 
                 e.preventDefault();
 
+                if (isInOtherSquad) {
+                    showToast(`Cannot select ${mem.name}: Already drafted in Squad ${otherSquad}`, "warning");
+                    return;
+                }
+
                 toggleCardSelection(mem.id);
 
             }
@@ -7709,6 +7789,10 @@ function toggleCardSelection(rawMemberId) {
     const progMaxSquads = getProgramMaxSquads(currentProgram);
     if (progMaxSquads > 1) {
         setDraftMembersForSquad(currentProgram.id, window.currentActiveSquad || '1', Array.from(selectedMemberIds));
+        document.querySelectorAll('.squad-switcher-strip').forEach(strip => {
+            const freshStrip = renderSquadSwitcherHtml(currentProgram);
+            if (freshStrip) strip.outerHTML = freshStrip;
+        });
     } else {
         if (selectedMemberIds.size > 0) {
             lDraftRegistrations[currentProgram.id] = Array.from(selectedMemberIds);
@@ -7835,10 +7919,10 @@ function updateSubmitBtnBadge() {
 
     if (lDraftRegistrations) {
 
-        Object.entries(lDraftRegistrations).forEach(([pid, ids]) => {
+        Object.entries(lDraftRegistrations).forEach(([pid]) => {
 
-            if (Array.isArray(ids) && (lPrograms || []).some(p => String(p.id) === String(pid))) {
-                totalEntriesCount += ids.length;
+            if ((lPrograms || []).some(p => String(p.id) === String(pid))) {
+                totalEntriesCount += getAllDraftMembersForProg(pid).length;
             }
 
         });
@@ -8975,6 +9059,8 @@ window.openStudentDetailCard = function(memberId) {
                             <span class="comp-card-meta-item"><i class="fas fa-clock text-blue"></i> ${escapeHtml(scheduleTime)}</span>
 
                             <span class="comp-card-meta-item font-700 text-blue">Lot: <b>${escapeHtml(reg.lot_code || '—')}</b></span>
+
+                            ${getProgramMaxSquads(prog) > 1 ? `<span class="badge badge-purple fs-10 font-700" style="background: rgba(124, 58, 237, 0.14); color: #7c3aed; padding: 2px 6px;">Squad ${escapeHtml(String(reg.squad_code || reg._squadCode || '1'))}</span>` : ''}
 
                         </div>
 

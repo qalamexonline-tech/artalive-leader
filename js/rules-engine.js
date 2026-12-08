@@ -60,12 +60,20 @@ const RulesEngine = {
                 if (parsed >= 1) return parsed;
             }
         }
+        if (prog.description && typeof prog.description === 'string') {
+            const mDesc = prog.description.match(/\[squads:(\d+)\]/i);
+            if (mDesc && mDesc[1]) {
+                const parsed = parseInt(mDesc[1], 10);
+                if (parsed >= 1) return parsed;
+            }
+        }
         try {
             if (typeof localStorage !== 'undefined') {
                 const raw = localStorage.getItem('FEST_MAX_SQUADS_MAP');
                 if (raw) {
                     const map = JSON.parse(raw);
                     if (map && map[prog.id]) return parseInt(map[prog.id], 10) || 1;
+                    if (map && prog.code && map[prog.code]) return parseInt(map[prog.code], 10) || 1;
                 }
             }
         } catch (e) {}
@@ -352,8 +360,10 @@ const RulesEngine = {
             return { allowed: false, reason: sectionCheck.reason };
         }
 
-        // 3. Check Team Participant Limit for this Event (Art Alive Protocol)
+        // 3. Check Team Participant Limit for this Event (Art Alive Protocol, multi-squad aware)
         const maxPerTeam = parseInt(newProgram.max_team_entries || newProgram.group_members_limit || 1, 10);
+        const maxSquads = this.getProgramMaxSquads ? this.getProgramMaxSquads(newProgram) : 1;
+        const maxTeamTotal = maxPerTeam * maxSquads;
         if (member.team_id && allRegistrations) {
             const teamMemberIds = new Set((currentTeamMembers || []).map(m => String(m.id)));
             const existingTeamRegs = (allRegistrations || []).filter(r => 
@@ -374,13 +384,20 @@ const RulesEngine = {
                 }
             });
 
+            if (maxSquads > 1 && currentlySelectedCount >= maxPerTeam) {
+                return {
+                    allowed: false,
+                    reason: `Squad limit reached: Max ${maxPerTeam} participant${maxPerTeam > 1 ? 's' : ''} allowed per squad.`
+                };
+            }
+
             // De-duplicate unique existing team participants
             const uniqueExistingTeamMemberIds = new Set(existingTeamRegs.map(r => String(r.member_id)));
             const totalTeamEntries = uniqueExistingTeamMemberIds.size + currentlySelectedCount;
-            if (totalTeamEntries >= maxPerTeam) {
+            if (totalTeamEntries >= maxTeamTotal) {
                 return {
                     allowed: false,
-                    reason: `Team limit reached: Max ${maxPerTeam} participant${maxPerTeam > 1 ? 's' : ''} allowed per team for this event.`
+                    reason: `Team limit reached: Max ${maxTeamTotal} participant${maxTeamTotal > 1 ? 's' : ''} allowed per team for this event.`
                 };
             }
         }
@@ -1068,10 +1085,13 @@ const RulesEngine = {
         // If Group Programme, de-duplicate / group registrations by team_id and squad_code so squads of the same team are evaluated as distinct entries
         const isGroupProg = this.isGroup(program);
         if (isGroupProg) {
+            const squadsMap = (() => {
+                try { return typeof localStorage !== 'undefined' ? JSON.parse(localStorage.getItem('FEST_SQUADS_MAP') || '{}') : {}; } catch (e) { return {}; }
+            })();
             const teamMap = new Map();
             regs.forEach(r => {
                 const mem = membersList.find(m => String(m.id) === String(r.member_id)) || {};
-                const squadCode = String(r.squad_code || '1');
+                const squadCode = String(r.squad_code || r._squadCode || squadsMap[r.id] || squadsMap[`${r.program_id}_${r.member_id}`] || '1');
                 let groupKey = '';
                 if (r.lot_code && r.lot_code.trim()) {
                     groupKey = `lot_${r.lot_code.trim().toUpperCase()}`;
@@ -1086,7 +1106,8 @@ const RulesEngine = {
 
             const groupRegs = [];
             teamMap.forEach((teamRegs) => {
-                const firstReg = teamRegs[0];
+                const repReg = teamRegs.find(sr => sr.status === 'confirmed') || teamRegs[0];
+                const firstReg = { ...repReg };
                 firstReg._siblingRegs = teamRegs;
                 groupRegs.push(firstReg);
             });
@@ -1189,10 +1210,13 @@ const RulesEngine = {
         
         const isGroupProg = this.isGroup(program);
         if (isGroupProg) {
+            const squadsMap = (() => {
+                try { return typeof localStorage !== 'undefined' ? JSON.parse(localStorage.getItem('FEST_SQUADS_MAP') || '{}') : {}; } catch (e) { return {}; }
+            })();
             const teamMap = new Map();
             regs.forEach(r => {
                 const mem = membersList.find(m => String(m.id) === String(r.member_id)) || {};
-                const squadCode = String(r.squad_code || '1');
+                const squadCode = String(r.squad_code || r._squadCode || squadsMap[r.id] || squadsMap[`${r.program_id}_${r.member_id}`] || '1');
                 let groupKey = '';
                 if (r.lot_code && r.lot_code.trim()) {
                     groupKey = `lot_${r.lot_code.trim().toUpperCase()}`;
@@ -1206,14 +1230,16 @@ const RulesEngine = {
             });
 
             const groupRegs = [];
-            teamMap.forEach((teamRegs, groupKey) => {
-                const firstReg = teamRegs[0];
+            teamMap.forEach((teamRegs) => {
+                const repReg = teamRegs.find(sr => sr.status === 'confirmed') || teamRegs[0];
+                const firstReg = { ...repReg };
                 const siblingMems = teamRegs.map(sr => membersList.find(m => String(m.id) === String(sr.member_id)) || {});
                 const firstMem = siblingMems[0] || {};
                 const firstTeam = teamsList.find(t => String(t.id) === String(firstMem.team_id)) || {};
-                const squadCode = String(firstReg.squad_code || '1');
+                const squadCode = String(firstReg.squad_code || firstReg._squadCode || squadsMap[firstReg.id] || squadsMap[`${firstReg.program_id}_${firstReg.member_id}`] || '1');
 
                 firstReg.squad_code = squadCode;
+                firstReg._squadCode = squadCode;
                 firstReg._isGroupLot = true;
                 firstReg._siblingRegs = teamRegs;
                 firstReg._siblingMems = siblingMems;
@@ -1227,6 +1253,7 @@ const RulesEngine = {
                 } else {
                     firstReg._teamName = baseTeamName;
                 }
+                firstReg.status = teamRegs.every(sr => sr.status === 'cancelled') ? 'cancelled' : 'confirmed';
                 groupRegs.push(firstReg);
             });
             regs = groupRegs;
@@ -1288,8 +1315,17 @@ const RulesEngine = {
 
             // If true score tie and explicit resolution ranks are assigned, order by assigned rank
             if (isResolutionActive && resRanks) {
-                const rankA = resRanks[a.reg.id] !== undefined ? resRanks[a.reg.id] : 999;
-                const rankB = resRanks[b.reg.id] !== undefined ? resRanks[b.reg.id] : 999;
+                const getResRank = (candObj) => {
+                    if (resRanks[candObj.reg.id] !== undefined) return resRanks[candObj.reg.id];
+                    if (candObj.reg._siblingRegs) {
+                        for (const sr of candObj.reg._siblingRegs) {
+                            if (resRanks[sr.id] !== undefined) return resRanks[sr.id];
+                        }
+                    }
+                    return 999;
+                };
+                const rankA = getResRank(a);
+                const rankB = getResRank(b);
                 if (rankA !== rankB) return rankA - rankB;
             }
             return 0;
@@ -1578,6 +1614,7 @@ const RulesEngine = {
 
         // Only count from COMPLETED and PUBLISHED events
         const publishedProgs = (programs || []).filter(p => p.status === 'completed' && p.is_published);
+        const publishedCount = publishedProgs.length;
 
         publishedProgs.forEach(prog => {
             const result = this.rankProgramCandidates(prog, registrations, members, scores, teams, mode, scope);
@@ -1636,13 +1673,34 @@ const RulesEngine = {
                             teamCode: cand.tm.code || '',
                             total: 0,
                             formattedTotal: '0',
-                            wins: { first: 0, second: 0, third: 0 }
+                            stagePoints: 0,
+                            formattedStagePoints: '0',
+                            nonStagePoints: 0,
+                            formattedNonStagePoints: '0',
+                            wins: { first: 0, second: 0, third: 0 },
+                            stageWins: { first: 0, second: 0, third: 0 },
+                            nonStageWins: { first: 0, second: 0, third: 0 }
                         };
                     }
-                    studentMap[cand.mem.id].total += pts;
-                    if (cand.rank === 1) studentMap[cand.mem.id].wins.first++;
-                    else if (cand.rank === 2) studentMap[cand.mem.id].wins.second++;
-                    else if (cand.rank === 3) studentMap[cand.mem.id].wins.third++;
+                    const sd = studentMap[cand.mem.id];
+                    sd.total += pts;
+                    if (cand.rank === 1) sd.wins.first++;
+                    else if (cand.rank === 2) sd.wins.second++;
+                    else if (cand.rank === 3) sd.wins.third++;
+
+                    const progTypeOrCat = (prog.type || prog.category || '').trim().toLowerCase();
+                    const isNonStageItem = progTypeOrCat.includes('non') || progTypeOrCat.includes('off');
+                    if (isNonStageItem) {
+                        sd.nonStagePoints += pts;
+                        if (cand.rank === 1) sd.nonStageWins.first++;
+                        else if (cand.rank === 2) sd.nonStageWins.second++;
+                        else if (cand.rank === 3) sd.nonStageWins.third++;
+                    } else {
+                        sd.stagePoints += pts;
+                        if (cand.rank === 1) sd.stageWins.first++;
+                        else if (cand.rank === 2) sd.stageWins.second++;
+                        else if (cand.rank === 3) sd.stageWins.third++;
+                    }
                 }
             });
         });
@@ -1678,6 +1736,10 @@ const RulesEngine = {
         Object.values(studentMap).forEach(sd => {
             sd.total = Math.round(sd.total * 10) / 10;
             sd.formattedTotal = this.formatPointNumber(sd.total);
+            sd.stagePoints = Math.round(sd.stagePoints * 10) / 10;
+            sd.formattedStagePoints = this.formatPointNumber(sd.stagePoints);
+            sd.nonStagePoints = Math.round(sd.nonStagePoints * 10) / 10;
+            sd.formattedNonStagePoints = this.formatPointNumber(sd.nonStagePoints);
         });
 
         const sortedTeams = Object.values(teamMap).sort((a, b) => b.total - a.total);
@@ -1697,9 +1759,28 @@ const RulesEngine = {
             }
         });
 
+        const pickTopSpecialist = (list, ptsField, winsField) => {
+            const eligible = (list || []).filter(s => (s[ptsField] || 0) > 0);
+            if (eligible.length === 0) return null;
+            return eligible.slice().sort((a, b) => {
+                if ((b[ptsField] || 0) !== (a[ptsField] || 0)) return (b[ptsField] || 0) - (a[ptsField] || 0);
+                const bw = b[winsField]?.first || 0;
+                const aw = a[winsField]?.first || 0;
+                if (bw !== aw) return bw - aw;
+                if ((b.total || 0) !== (a.total || 0)) return (b.total || 0) - (a.total || 0);
+                return (b.wins?.first || 0) - (a.wins?.first || 0);
+            })[0];
+        };
+
+        const starOfFest = pickTopSpecialist(sortedStudents, 'stagePoints', 'stageWins');
+        const penOfFest = pickTopSpecialist(sortedStudents, 'nonStagePoints', 'nonStageWins');
+
         return {
             teams: sortedTeams,
             students: sortedStudents,
+            starOfFest,
+            penOfFest,
+            publishedCount,
             scoringMode: mode,
             pointsScope: scope
         };

@@ -1550,6 +1550,11 @@ function renderTeamsTable() {
                     <button class="btn btn-sm btn-ghost text-blue" onclick="openEditTeamModal('${tm.id}')" title="Edit Team Name, Code, and Leader Code">
                         <i class="fas fa-edit"></i> Edit
                     </button>
+                    ${memberCount === 0 ? `
+                        <button class="btn btn-sm btn-ghost text-red" onclick="handleDeleteTeam('${tm.id}', '${escapeHtml(tm.name)}')" title="Delete empty team '${escapeHtml(tm.name)}'" style="color:#ef4444; margin-left: 4px;">
+                            <i class="fas fa-trash-alt"></i>
+                        </button>
+                    ` : ''}
                 </td>
             </tr>
         `;
@@ -1816,6 +1821,9 @@ window.openEditTeamModal = function(teamId) {
     document.getElementById('editTeamCode').value = team.code || '';
     document.getElementById('editTeamLeaderCode').value = team.leader_access_code || `LEAD-${team.code || ''}`;
 
+    const memberCount = (gMembers || []).filter(m => m.team_id === team.id).length;
+    const deleteBtn = document.getElementById('btnDeleteTeamModal');
+    if (deleteBtn) deleteBtn.style.display = memberCount === 0 ? 'inline-flex' : 'none';
     openModal('editTeamModal');
 };
 
@@ -2747,6 +2755,10 @@ function populateVenueSelect(elemOrId, selectedVenue = null, placeholder = '-- S
         const isSel = (curVal && curVal === st.name) ? 'selected' : '';
         vOpts += `<option value="${escapeHtml(st.name)}" ${isSel}>${escapeHtml(st.name)}</option>`;
     });
+    let hasCustomCurVal = !!(curVal && !(gStages || []).some(st => st.name === curVal));
+    if (hasCustomCurVal) {
+        vOpts += `<option value="${escapeHtml(curVal)}" selected>${escapeHtml(curVal)}</option>`;
+    }
     sel.innerHTML = vOpts;
     if (curVal) sel.value = curVal;
     if (typeof CustomSelect !== 'undefined' && CustomSelect.instances && CustomSelect.instances.has(sel)) {
@@ -3539,6 +3551,111 @@ function isRegistrationGraded(regId, progId) {
 }
 window.isRegistrationGraded = isRegistrationGraded;
 
+function isProgramTimerActive(prog) {
+    if (!prog || !prog.timer_state) return false;
+    const st = prog.timer_state;
+    return !!(st.status === 'running' || st.status === 'paused' || st.running);
+}
+window.isProgramTimerActive = isProgramTimerActive;
+
+function _readSquadsCacheMap() {
+    try {
+        return JSON.parse(localStorage.getItem('FEST_SQUADS_MAP') || '{}');
+    } catch (e) {
+        return {};
+    }
+}
+
+function getRegistrationSquadCode(reg, squadsMap = null) {
+    if (!reg) return '1';
+    const map = squadsMap || _readSquadsCacheMap();
+    return String(reg.squad_code || reg._squadCode || map[reg.id] || map[`${reg.program_id}_${reg.member_id}`] || '1');
+}
+
+function resolveSquadSiblingRegistrations(reg, prog) {
+    if (!reg) return [];
+    const regsList = (window.gRegistrations && window.gRegistrations.length > 0) ? window.gRegistrations : (gRegistrations || []);
+    const isGroupProg = (typeof RulesEngine !== 'undefined' && RulesEngine.isGroup && prog) ? RulesEngine.isGroup(prog) : false;
+    if (!isGroupProg || !prog) return [reg];
+
+    const squadsMap = _readSquadsCacheMap();
+    const membersList = (window.gMembers && window.gMembers.length > 0) ? window.gMembers : (gMembers || []);
+    const targetMem = membersList.find(m => String(m.id) === String(reg.member_id)) || {};
+    const targetTeamId = targetMem.team_id ? String(targetMem.team_id) : null;
+    const targetSquad = getRegistrationSquadCode(reg, squadsMap);
+    const targetLot = (reg.lot_code || '').trim().toUpperCase();
+
+    const siblings = regsList.filter(r => {
+        if (String(r.program_id) !== String(prog.id)) return false;
+        if (targetLot && r.lot_code && r.lot_code.trim().toUpperCase() === targetLot) return true;
+        if (!targetTeamId) return String(r.id) === String(reg.id);
+        const rMem = membersList.find(m => String(m.id) === String(r.member_id)) || {};
+        if (String(rMem.team_id || '') !== targetTeamId) return false;
+        const rSquad = getRegistrationSquadCode(r, squadsMap);
+        return rSquad === targetSquad;
+    });
+    return siblings.length > 0 ? siblings : [reg];
+}
+window.resolveSquadSiblingRegistrations = resolveSquadSiblingRegistrations;
+
+function isSquadRegistrationGraded(reg, prog) {
+    if (!reg) return false;
+    if (prog && typeof RulesEngine !== 'undefined' && RulesEngine.isGroup && RulesEngine.isGroup(prog)) {
+        const siblings = resolveSquadSiblingRegistrations(reg, prog);
+        return siblings.some(sr => isRegistrationGraded(sr.id, prog.id));
+    }
+    return isRegistrationGraded(reg.id, prog ? prog.id : reg.program_id);
+}
+window.isSquadRegistrationGraded = isSquadRegistrationGraded;
+
+function groupProgramRegistrationsBySquad(regsList, prog) {
+    const squadsMap = _readSquadsCacheMap();
+    const membersList = (window.gMembers && window.gMembers.length > 0) ? window.gMembers : (gMembers || []);
+    const teamsList = (window.gTeams && window.gTeams.length > 0) ? window.gTeams : (gTeams || []);
+    const maxSquads = (typeof RulesEngine !== 'undefined' && RulesEngine.getProgramMaxSquads && prog)
+        ? RulesEngine.getProgramMaxSquads(prog)
+        : (prog?.max_squads || 1);
+
+    const squadMap = new Map();
+    regsList.forEach(r => {
+        const mem = membersList.find(m => String(m.id) === String(r.member_id)) || {};
+        const squadCode = getRegistrationSquadCode(r, squadsMap);
+        let key = '';
+        if (r.lot_code && r.lot_code.trim()) {
+            key = `lot_${r.lot_code.trim().toUpperCase()}`;
+        } else if (mem.team_id) {
+            key = `${String(mem.team_id)}__${squadCode}`;
+        } else {
+            key = `solo_${r.id}`;
+        }
+        if (!squadMap.has(key)) squadMap.set(key, []);
+        squadMap.get(key).push(r);
+    });
+
+    const groupRegs = [];
+    squadMap.forEach((squadRegs) => {
+        const repReg = squadRegs.find(sr => sr.status === 'confirmed') || squadRegs[0];
+        const firstReg = { ...repReg };
+        const siblingMems = squadRegs.map(r => membersList.find(m => String(m.id) === String(r.member_id)) || {});
+        const firstMem = siblingMems[0] || {};
+        const firstTeam = teamsList.find(t => String(t.id) === String(firstMem.team_id)) || {};
+        const squadCode = getRegistrationSquadCode(firstReg, squadsMap);
+
+        firstReg.squad_code = squadCode;
+        firstReg._squadCode = squadCode;
+        firstReg._isGroupLot = true;
+        firstReg._siblingRegs = squadRegs;
+        firstReg._siblingMems = siblingMems;
+        firstReg._combinedChestNos = siblingMems.map(m => m.chest_number).filter(Boolean).join(', ');
+        firstReg._combinedNames = siblingMems.map(m => m.name).filter(Boolean).join(', ');
+        firstReg._teamName = (firstTeam.name || 'Group Team') + (maxSquads > 1 || squadCode !== '1' ? ` (Squad ${squadCode})` : '');
+        firstReg.status = squadRegs.every(sr => sr.status === 'cancelled') ? 'cancelled' : 'confirmed';
+        groupRegs.push(firstReg);
+    });
+    return groupRegs;
+}
+window.groupProgramRegistrationsBySquad = groupProgramRegistrationsBySquad;
+
 function getRegistrationLotLockState(reg, prog) {
     if (!reg || !prog) return { locked: false, reason: '', isGraded: false };
 
@@ -3547,19 +3664,21 @@ function getRegistrationLotLockState(reg, prog) {
         return { 
             locked: true, 
             reason: 'Non-lot competition · Evaluated by Chest Number & Name', 
-            isGraded: isRegistrationGraded(reg.id, prog.id) 
+            isGraded: isSquadRegistrationGraded(reg, prog) 
         };
     }
 
-    const graded = isRegistrationGraded(reg.id, prog.id);
+    const graded = isSquadRegistrationGraded(reg, prog);
 
     // 1. Candidate is currently live on stage (live lot or actively running/paused timer)
     const isProgFinishedOrDone = !!(prog.locked || prog.status === 'completed' || prog.status === 'finished' || prog.status === 'published');
     const isProgDeployed = (!isProgFinishedOrDone && prog.status === 'deployed');
-    const isTimerActive = isProgDeployed && !!(prog.timer_state && (prog.timer_state.status === 'running' || prog.timer_state.status === 'paused' || prog.timer_state.running));
+    const isTimerActive = isProgDeployed && isProgramTimerActive(prog);
     const isLiveOnStage = isProgDeployed && (prog.active_code !== null && prog.active_code !== undefined && prog.active_code !== '' && prog.active_code === reg.lot_code);
+    const siblings = reg._siblingRegs || resolveSquadSiblingRegistrations(reg, prog);
+    const siblingIds = new Set(siblings.map(sr => String(sr.id)));
     const isTimerCandidate = isTimerActive && (
-        prog.timer_state.active_registration_id === reg.id || 
+        siblingIds.has(String(prog.timer_state.active_registration_id || '')) || 
         prog.timer_state.active_code === reg.lot_code || 
         prog.timer_state.activeCode === reg.lot_code
     );
@@ -3627,46 +3746,19 @@ function renderInlineLotTable(prog) {
 
     const isGroupProg = (typeof RulesEngine !== 'undefined' && RulesEngine.isGroup) ? RulesEngine.isGroup(prog) : false;
     if (isGroupProg) {
-        const squadMap = new Map();
-        regs.forEach(r => {
-            const mem = (gMembers || []).find(m => String(m.id) === String(r.member_id)) || {};
-            const teamId = mem.team_id ? String(mem.team_id) : `solo_${r.id}`;
-            const squadCode = String(r.squad_code || '1');
-            const key = `${teamId}__${squadCode}`;
-            if (!squadMap.has(key)) squadMap.set(key, []);
-            squadMap.get(key).push(r);
-        });
-
-        const groupRegs = [];
-        squadMap.forEach((squadRegs, key) => {
-            const firstReg = squadRegs[0];
-            const siblingMems = squadRegs.map(r => (gMembers || []).find(m => String(m.id) === String(r.member_id)) || {});
-            const firstMem = siblingMems[0] || {};
-            const firstTeam = (gTeams || []).find(t => String(t.id) === String(firstMem.team_id)) || {};
-            const squadCode = String(firstReg.squad_code || '1');
-            const maxSquads = prog.max_squads || 1;
-
-            firstReg._isGroupLot = true;
-            firstReg._siblingRegs = squadRegs;
-            firstReg._siblingMems = siblingMems;
-            firstReg._combinedChestNos = siblingMems.map(m => m.chest_number).filter(Boolean).join(', ');
-            firstReg._combinedNames = siblingMems.map(m => m.name).filter(Boolean).join(', ');
-            firstReg._teamName = (firstTeam.name || 'Group Team') + (maxSquads > 1 || squadCode !== '1' ? ` (Squad ${squadCode})` : '');
-            groupRegs.push(firstReg);
-        });
-        regs = groupRegs;
+        regs = groupProgramRegistrationsBySquad(regs, prog);
     }
 
     const requiresLot = isProgramRequiresLot(prog);
     const isProgFinishedOrDone = !!(prog.locked || prog.status === 'completed' || prog.status === 'finished' || prog.status === 'published');
     const isProgDeployed = (!isProgFinishedOrDone && prog.status === 'deployed');
     const isLiveOnStage = isProgDeployed && (prog.active_code !== null && prog.active_code !== undefined && prog.active_code !== '');
-    const isTimerActive = isProgDeployed && prog.timer_state && (prog.timer_state.status === 'running' || prog.timer_state.status === 'paused' || prog.timer_state.running);
+    const isTimerActive = isProgDeployed && isProgramTimerActive(prog);
     const confirmedRegs = regs.filter(r => r.status === 'confirmed');
-    const gradedCount = confirmedRegs.filter(r => isRegistrationGraded(r.id, prog.id)).length;
+    const gradedCount = confirmedRegs.filter(r => isSquadRegistrationGraded(r, prog)).length;
     const allGraded = (confirmedRegs.length > 0 && gradedCount === confirmedRegs.length);
     const hasUnassignedLots = confirmedRegs.some(r => !r.lot_code || !r.lot_code.trim());
-    const hasUngraded = confirmedRegs.some(r => !isRegistrationGraded(r.id, prog.id));
+    const hasUngraded = confirmedRegs.some(r => !isSquadRegistrationGraded(r, prog));
     const canAutoAssignLots = requiresLot && (hasUngraded || hasUnassignedLots);
 
     // Sort: active participants first by lot code or chest, cancelled participants at the bottom
@@ -6387,7 +6479,7 @@ window.openEditProgModal = function(progId) {
     if (elPart) elPart.value = prog.max_team_entries || prog.participants || 1;
     if (elMeth) elMeth.value = prog.competition_method || '';
     if (elTop) elTop.value = prog.topics || '';
-    if (elRules) elRules.value = prog.special_rules || '';
+    if (elRules) elRules.value = (prog.special_rules || '').replace(/\s*\|\s*\[squads:\d+\]|\[squads:\d+\]/gi, '').trim();
 
     // Populate Venue Select
     if (typeof populateVenueSelect === 'function') {
@@ -6431,6 +6523,15 @@ window.openEditProgModal = function(progId) {
 
 window.handleSaveEditProg = async function(e) {
     e.preventDefault();
+    if (window._isSavingEditProg) return; // Prevent double-clicking / multiple submissions
+    window._isSavingEditProg = true;
+
+    const submitBtn = e.target ? e.target.querySelector('button[type="submit"]') : document.getElementById('btnSaveEditProg');
+    const origBtnHtml = submitBtn ? submitBtn.innerHTML : '';
+    if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.innerHTML = '<i class="fas fa-spinner fa-spin mr-1"></i> Saving...';
+    }
     const id = document.getElementById('editProgId')?.value;
     if (!id) return;
 
@@ -6445,9 +6546,9 @@ window.handleSaveEditProg = async function(e) {
     const rawTime = (document.getElementById('editProgTime')?.value || '5+1').trim();
     const rawParticipants = (document.getElementById('editProgParticipants')?.value || '1').trim();
     const maxEntries = parseParticipantLimit(rawParticipants);
-    const max_squads = parseInt(document.getElementById('editProgMaxSquads')?.value || 1, 10) || 1;
-    const format = document.getElementById('editProgFormat')?.value || (maxEntries >= 3 ? 'group' : 'solo');
-    let is_group = (format === 'group' || type === 'Public' || type === 'Group' || maxEntries >= 3);
+    const format = document.getElementById('editProgFormat')?.value || (maxEntries >= 2 ? 'group' : 'solo');
+    let is_group = (format === 'group' || type === 'Public' || type === 'Group' || maxEntries >= 2);
+    const max_squads = is_group ? (parseInt(document.getElementById('editProgMaxSquads')?.value || 1, 10) || 1) : 1;
     const compMethod = (document.getElementById('editProgMethod')?.value || '').trim();
     const venue = document.getElementById('editProgVenue')?.value || '';
     const schedule_date = document.getElementById('editProgScheduleDate')?.value || null;
@@ -6492,7 +6593,7 @@ window.handleSaveEditProg = async function(e) {
             judging_criteria: criteria,
             topics,
             special_rules: rules,
-            description: [compMethod ? `Method: ${compMethod}` : '', topics ? `Topics: ${topics}` : '', rules ? `Rules: ${rules}` : ''].filter(Boolean).join(' | '),
+            description: [compMethod ? `Method: ${compMethod}` : '', topics ? `Topics: ${topics}` : '', rules ? `Rules: ${rules}` : '', max_squads > 1 ? `[squads:${max_squads}]` : ''].filter(Boolean).join(' | '),
             is_free_item: isFree,
             max_squads
         };
@@ -6501,9 +6602,9 @@ window.handleSaveEditProg = async function(e) {
             updatePayload.criteria_snapshot = snapshot;
         }
 
-        await FestDB.updateProgram(id, updatePayload);
-
+        // Optimistic in-memory update: update UI immediately before waiting for full network reload
         if (prog) {
+            Object.assign(prog, updatePayload);
             prog.format = format;
             prog.quota_type = quota_type;
             prog.points_attribution = points_attribution;
@@ -6514,7 +6615,19 @@ window.handleSaveEditProg = async function(e) {
 
         closeModal('editProgModal');
         showToast(`Updated programme '${name}'!`, 'success');
-        await refreshAllData();
+
+        // Immediately re-render active table/desk in 5ms so user sees changes with ZERO lag
+        if (typeof renderDraftPrograms === 'function') renderDraftPrograms();
+        if (typeof renderApprovalsProgrammeView === 'function') renderApprovalsProgrammeView();
+        if (typeof renderDeskView === 'function') renderDeskView();
+
+        // Send update to database
+        await FestDB.updateProgram(id, updatePayload);
+
+        // Silent background sync (non-blocking)
+        if (typeof debouncedRefreshAllData === 'function') {
+            debouncedRefreshAllData(false);
+        }
 
         setTimeout(() => {
             const el = document.getElementById(`prog-item-${id}`);
@@ -6525,7 +6638,13 @@ window.handleSaveEditProg = async function(e) {
             }
         }, 100);
     } catch (err) {
-        showToast("Error updating programme: " + err.message, "error");
+        showToast("Error updating programme: " + (err.message || err), "error");
+    } finally {
+        window._isSavingEditProg = false;
+        if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.innerHTML = origBtnHtml;
+        }
     }
 };
 
@@ -6956,9 +7075,9 @@ async function handleCreateProgram(e) {
     const rawTime = (document.getElementById('newProgTime')?.value || '5+1').trim();
     const rawParticipants = (document.getElementById('newProgParticipants')?.value || '1').trim();
     const maxEntries = parseParticipantLimit(rawParticipants);
-    const max_squads = parseInt(document.getElementById('newProgMaxSquads')?.value || 1, 10) || 1;
-    const format = document.getElementById('newProgFormat')?.value || (maxEntries >= 3 ? 'group' : 'solo');
-    let is_group = (format === 'group' || type === 'Public' || type === 'Group' || maxEntries >= 3);
+    const format = document.getElementById('newProgFormat')?.value || (maxEntries >= 2 ? 'group' : 'solo');
+    let is_group = (format === 'group' || type === 'Public' || type === 'Group' || maxEntries >= 2);
+    const max_squads = is_group ? (parseInt(document.getElementById('newProgMaxSquads')?.value || 1, 10) || 1) : 1;
     const compMethod = (document.getElementById('newProgMethod')?.value || '').trim();
     const criteria = (document.getElementById('newProgCriteria')?.value || '').trim();
     const topics = (document.getElementById('newProgTopics')?.value || '').trim();
@@ -6994,7 +7113,7 @@ async function handleCreateProgram(e) {
         judging_criteria: criteria,
         topics,
         special_rules: rules,
-        description: [compMethod ? `Method: ${compMethod}` : '', topics ? `Topics: ${topics}` : '', rules ? `Rules: ${rules}` : ''].filter(Boolean).join(' | '),
+        description: [compMethod ? `Method: ${compMethod}` : '', topics ? `Topics: ${topics}` : '', rules ? `Rules: ${rules}` : '', max_squads > 1 ? `[squads:${max_squads}]` : ''].filter(Boolean).join(' | '),
         is_free_item: isFree
     });
     closeModal('createProgModal');
@@ -7211,10 +7330,15 @@ function renderDeployLotStatus(prog) {
         return;
     }
 
-    const missingLots = confRegs.filter(r => !r.lot_code || !r.lot_code.trim());
+    const isGroupProg = (typeof RulesEngine !== 'undefined' && RulesEngine.isGroup) ? RulesEngine.isGroup(prog) : false;
+    const displayUnits = isGroupProg ? groupProgramRegistrationsBySquad(confRegs, prog) : confRegs;
+    const missingLots = displayUnits.filter(r => !r.lot_code || !r.lot_code.trim());
     if (missingLots.length === 0) {
-        const sortedLots = confRegs.map(r => (r.lot_code || '').trim().toUpperCase()).sort();
+        const sortedLots = Array.from(new Set(displayUnits.map(r => (r.lot_code || '').trim().toUpperCase()).filter(Boolean))).sort();
         const lotPillsHtml = sortedLots.map(code => `<span class="deploy-lot-pill">${escapeHtml(code)}</span>`).join('');
+        const readyLabel = isGroupProg
+            ? `All ${displayUnits.length} Squads Ready (${confRegs.length} participants)`
+            : `All ${confRegs.length} Participants Ready`;
         noticeEl.innerHTML = `
             <div class="deploy-lot-status-box is-ready">
                 <div class="flex items-c gap-2 min-w-0">
@@ -7222,7 +7346,7 @@ function renderDeployLotStatus(prog) {
                         <i class="fas fa-check-circle"></i>
                     </div>
                     <div class="min-w-0">
-                        <div class="deploy-lot-status-heading font-700" style="color:#15803d;">All ${confRegs.length} Participants Ready</div>
+                        <div class="deploy-lot-status-heading font-700" style="color:#15803d;">${readyLabel}</div>
                         <div class="deploy-lot-codes-preview">
                             <span class="text-muted fs-11 mr-1">Assigned Lots:</span>
                             ${lotPillsHtml}
@@ -7240,6 +7364,7 @@ function renderDeployLotStatus(prog) {
                     <i class="fas fa-magic"></i> Auto-Assign Lots Now
                </button>`
             : `<span class="badge badge-neutral fs-11 text-muted"><i class="fas fa-lock text-muted"></i> Locked</span>`;
+        const missingUnitWord = isGroupProg ? 'squads' : 'participants';
 
         noticeEl.innerHTML = `
             <div class="deploy-lot-status-box is-warning">
@@ -7249,7 +7374,7 @@ function renderDeployLotStatus(prog) {
                     </div>
                     <div class="min-w-0">
                         <div class="deploy-lot-status-heading font-700 text-amber">Missing Lots Detected</div>
-                        <div class="fs-11 text-muted" style="margin-top:2px;"><b>${missingLots.length}</b> of ${confRegs.length} participants need lot codes before deployment.</div>
+                        <div class="fs-11 text-muted" style="margin-top:2px;"><b>${missingLots.length}</b> of ${displayUnits.length} ${missingUnitWord} need lot codes before deployment.</div>
                     </div>
                 </div>
                 ${autoLotsDeployBtn}
@@ -10683,7 +10808,7 @@ window.showRosterTeamsPopover = function(progId, event) {
     // Group registrations by team
     const teamRegsMap = new Map();
     progRegs.forEach(reg => {
-        const mem = membersList.find(m => m.id === reg.member_id) || {};
+        const mem = (gMembers || []).find(m => m.id === reg.member_id) || {};
         const tm = teamsList.find(t => t.id === mem.team_id || t.id === reg.team_id);
         const teamId = tm ? tm.id : (reg.team_id || '_open');
         if (!teamRegsMap.has(teamId)) {
@@ -11358,8 +11483,8 @@ function renderApprovalsProgrammeView() {
                         // Group registrations by team
                         const teamGroupsMap = new Map();
                         item.regs.forEach(reg => {
-                            const mem = membersList.find(m => m.id === reg.member_id) || {};
-                            const tm = teamsList.find(t => t.id === mem.team_id || t.id === reg.team_id);
+                            const mem = (gMembers || []).find(m => m.id === reg.member_id) || {};
+                            const tm = (gTeams || []).find(t => t.id === mem.team_id || t.id === reg.team_id);
                             const teamId = tm ? tm.id : (reg.team_id || '_open');
                             if (!teamGroupsMap.has(teamId)) {
                                 teamGroupsMap.set(teamId, {
@@ -11899,7 +12024,7 @@ window.exportProgramCandidatesList = function(progId, action = 'save') {
 
             // Table Rows
             const tableRows = sortedRegs.map((reg, idx) => {
-                const mem = membersList.find(m => m.id === reg.member_id) || {};
+                const mem = (gMembers || []).find(m => m.id === reg.member_id) || {};
                 const tm = (gTeams || []).find(t => t.id === mem.team_id);
                 return [
                     idx + 1,
@@ -11966,7 +12091,7 @@ window.exportProgramCandidatesList = function(progId, action = 'save') {
     }
 
     const rowsHtml = sortedRegs.map((reg, idx) => {
-        const mem = membersList.find(m => m.id === reg.member_id) || {};
+        const mem = (gMembers || []).find(m => m.id === reg.member_id) || {};
         const tm = (gTeams || []).find(t => t.id === mem.team_id);
         return `
             <tr>
@@ -12075,7 +12200,7 @@ window.exportMasterCandidateRoster = function(action = 'save') {
                 if (progRegs.length === 0) return;
 
                 progRegs.forEach(reg => {
-                    const mem = membersList.find(m => m.id === reg.member_id) || {};
+                    const mem = (gMembers || []).find(m => m.id === reg.member_id) || {};
                     const tm = (gTeams || []).find(t => t.id === mem.team_id);
                     tableRows.push([
                         rowIdx++,
@@ -12125,7 +12250,7 @@ window.exportMasterCandidateRoster = function(action = 'save') {
     (gPrograms || []).forEach(prog => {
         const progRegs = regs.filter(r => r.program_id === prog.id);
         progRegs.forEach(reg => {
-            const mem = membersList.find(m => m.id === reg.member_id) || {};
+            const mem = (gMembers || []).find(m => m.id === reg.member_id) || {};
             const tm = (gTeams || []).find(t => t.id === mem.team_id);
             csv += `${idx++},"${prog.code || ''}","${(prog.name || '').replace(/"/g, '""')}","${reg.lot_code || ''}","${mem.chest_number || ''}","${(mem.name || '').replace(/"/g, '""')}","${(tm ? tm.name : '').replace(/"/g, '""')}","${mem.section || ''}","${reg.status || 'confirmed'}"\n`;
         });
@@ -12519,34 +12644,7 @@ function renderLotTable() {
 
     const isGroupProg = (typeof RulesEngine !== 'undefined' && RulesEngine.isGroup) ? RulesEngine.isGroup(prog) : false;
     if (isGroupProg) {
-        const squadMap = new Map();
-        deskRegs.forEach(r => {
-            const mem = (gMembers || []).find(m => String(m.id) === String(r.member_id)) || {};
-            const teamId = mem.team_id ? String(mem.team_id) : `solo_${r.id}`;
-            const squadCode = String(r.squad_code || '1');
-            const key = `${teamId}__${squadCode}`;
-            if (!squadMap.has(key)) squadMap.set(key, []);
-            squadMap.get(key).push(r);
-        });
-
-        const groupRegs = [];
-        squadMap.forEach((squadRegs, key) => {
-            const firstReg = squadRegs[0];
-            const siblingMems = squadRegs.map(r => (gMembers || []).find(m => String(m.id) === String(r.member_id)) || {});
-            const firstMem = siblingMems[0] || {};
-            const firstTeam = (gTeams || []).find(t => String(t.id) === String(firstMem.team_id)) || {};
-            const squadCode = String(firstReg.squad_code || '1');
-            const maxSquads = prog?.max_squads || 1;
-
-            firstReg._isGroupLot = true;
-            firstReg._siblingRegs = squadRegs;
-            firstReg._siblingMems = siblingMems;
-            firstReg._combinedChestNos = siblingMems.map(m => m.chest_number).filter(Boolean).join(', ');
-            firstReg._combinedNames = siblingMems.map(m => m.name).filter(Boolean).join(', ');
-            firstReg._teamName = (firstTeam.name || 'Group Team') + (maxSquads > 1 || squadCode !== '1' ? ` (Squad ${squadCode})` : '');
-            groupRegs.push(firstReg);
-        });
-        deskRegs = groupRegs;
+        deskRegs = groupProgramRegistrationsBySquad(deskRegs, prog);
     }
 
     // Sort: active participants first by lot code or chest, cancelled participants at the bottom
@@ -12562,9 +12660,9 @@ function renderLotTable() {
 
     let html = '';
     deskRegs.forEach(reg => {
-        const mem = membersList.find(m => m.id === reg.member_id) || {};
+        const mem = (gMembers || []).find(m => m.id === reg.member_id) || {};
         const tm = (gTeams || []).find(t => t.id === mem.team_id) || {};
-        const isCancelled = (reg.status === 'cancelled');
+        const isCancelled = (reg.status === 'cancelled' || (reg._siblingRegs && reg._siblingRegs.every(sr => sr.status === 'cancelled')));
         const lockState = getRegistrationLotLockState(reg, prog);
 
         const chestDisplay = reg._isGroupLot ? (reg._combinedChestNos || '-') : (mem.chest_number || '-');
@@ -12624,84 +12722,64 @@ function renderLotTable() {
     tbody.innerHTML = html;
 }
 
-window.handleCancelParticipant = async function(regId) {
+async function updateGroupAwareRegistrationStatus(regId, targetStatus) {
     if (!regId) return;
-    const reg = (gRegistrations || []).find(r => r.id === regId);
+    const regsList = (window.gRegistrations && window.gRegistrations.length > 0) ? window.gRegistrations : (gRegistrations || []);
+    const reg = regsList.find(r => r.id === regId);
     if (!reg) return;
-    const mem = membersList.find(m => m.id === reg.member_id) || {};
-    const progId = reg.program_id;
 
-    // Optimistic UI update
-    reg.status = 'cancelled';
+    const progId = reg.program_id;
+    const prog = (gPrograms || []).find(p => p.id === progId);
+    const targetRegs = resolveSquadSiblingRegistrations(reg, prog);
+    const prevStatuses = targetRegs.map(r => ({ reg: r, status: r.status }));
+
+    const membersList = (window.gMembers && window.gMembers.length > 0) ? window.gMembers : (gMembers || []);
+    const mem = membersList.find(m => String(m.id) === String(reg.member_id)) || {};
+    const isGroupSquad = targetRegs.length > 1;
+    const isCancel = targetStatus === 'cancelled';
+
+    // Optimistic UI update across the whole squad
+    targetRegs.forEach(r => { r.status = targetStatus; });
     renderLotTable();
     renderStandingsTable();
-    if (window.gDeskExpandedProgId === progId) {
-        const prog = (gPrograms || []).find(p => p.id === progId);
-        if (prog) {
+    if (window.gDeskExpandedProgId === progId && prog) {
+        renderInlineLotTable(prog);
+        renderInlineStandings(prog);
+    }
+
+    const label = isGroupSquad ? `Squad (${targetRegs.length} members)` : `Participant ${mem.name || ''}`;
+    showToast(
+        isCancel ? `${label} marked as CANCELLED (Absent).` : `${label} restored to Confirmed.`,
+        isCancel ? 'info' : 'success'
+    );
+
+    try {
+        await Promise.all(targetRegs.map(r => FestDB.setRegistrationStatus(r.id, targetStatus, isCancel)));
+        FestDB.broadcastRealtime(isCancel ? 'REGISTRATION_CANCELLED' : 'REGISTRATION_RESTORED', {
+            regId,
+            regIds: targetRegs.map(r => r.id),
+            programId: progId
+        });
+        await refreshAllData(false);
+    } catch (err) {
+        console.error(`Failed to set registration status '${targetStatus}':`, err);
+        prevStatuses.forEach(p => { p.reg.status = p.status; });
+        renderLotTable();
+        renderStandingsTable();
+        if (window.gDeskExpandedProgId === progId && prog) {
             renderInlineLotTable(prog);
             renderInlineStandings(prog);
         }
+        showToast(`Error ${isCancel ? 'updating' : 'restoring'} participant: ` + err.message, "error");
     }
-    showToast(`Participant ${mem.name || ''} marked as CANCELLED (Absent).`, 'info');
+}
 
-    try {
-        await FestDB.setRegistrationStatus(regId, 'cancelled', true);
-        FestDB.broadcastRealtime('REGISTRATION_CANCELLED', { regId, programId: progId });
-        await refreshAllData(false);
-    } catch (err) {
-        console.error("Failed to cancel participant:", err);
-        reg.status = 'confirmed';
-        renderLotTable();
-        renderStandingsTable();
-        if (window.gDeskExpandedProgId === progId) {
-            const prog = (gPrograms || []).find(p => p.id === progId);
-            if (prog) {
-                renderInlineLotTable(prog);
-                renderInlineStandings(prog);
-            }
-        }
-        showToast("Error updating participant: " + err.message, "error");
-    }
+window.handleCancelParticipant = function(regId) {
+    return updateGroupAwareRegistrationStatus(regId, 'cancelled');
 };
 
-window.handleRestoreParticipant = async function(regId) {
-    if (!regId) return;
-    const reg = (gRegistrations || []).find(r => r.id === regId);
-    if (!reg) return;
-    const mem = membersList.find(m => m.id === reg.member_id) || {};
-    const progId = reg.program_id;
-
-    // Optimistic UI update
-    reg.status = 'confirmed';
-    renderLotTable();
-    renderStandingsTable();
-    if (window.gDeskExpandedProgId === progId) {
-        const prog = (gPrograms || []).find(p => p.id === progId);
-        if (prog) {
-            renderInlineLotTable(prog);
-            renderInlineStandings(prog);
-        }
-    }
-    showToast(`Participant ${mem.name || ''} restored to Confirmed.`, 'success');
-
-    try {
-        await FestDB.setRegistrationStatus(regId, 'confirmed');
-        FestDB.broadcastRealtime('REGISTRATION_RESTORED', { regId, programId: progId });
-        await refreshAllData(false);
-    } catch (err) {
-        console.error("Failed to restore participant:", err);
-        reg.status = 'cancelled';
-        renderLotTable();
-        renderStandingsTable();
-        if (window.gDeskExpandedProgId === progId) {
-            const prog = (gPrograms || []).find(p => p.id === progId);
-            if (prog) {
-                renderInlineLotTable(prog);
-                renderInlineStandings(prog);
-            }
-        }
-        showToast("Error restoring participant: " + err.message, "error");
-    }
+window.handleRestoreParticipant = function(regId) {
+    return updateGroupAwareRegistrationStatus(regId, 'confirmed');
 };
 
 async function handleSaveLotCode(regId, inputEl) {
@@ -12723,38 +12801,39 @@ async function handleSaveLotCode(regId, inputEl) {
         return;
     }
 
-    // Check duplicate code in this event
+    const isGroupProg = (typeof RulesEngine !== 'undefined' && RulesEngine.isGroup && prog) ? RulesEngine.isGroup(prog) : false;
+    const squadsMap = _readSquadsCacheMap();
+    const curSquad = getRegistrationSquadCode(reg, squadsMap);
+
+    // Check duplicate code in this event (blocking even between distinct squads of the same team)
     const dup = regsList.find(r => r.program_id === progId && r.lot_code === val && r.id !== regId);
     if (dup && val !== '') {
         const memDup = (gMembers || []).find(m => String(m.id) === String(dup.member_id));
         const memCur = reg ? (gMembers || []).find(m => String(m.id) === String(reg.member_id)) : null;
-        const isSameTeamGroup = (typeof RulesEngine !== 'undefined' && RulesEngine.isGroup && RulesEngine.isGroup(prog)) && memDup && memCur && String(memDup.team_id) === String(memCur.team_id);
-        if (!isSameTeamGroup) {
-            showToast(`Lot Code '${val}' is already assigned to another participant/team!`, 'error');
+        const dupSquad = getRegistrationSquadCode(dup, squadsMap);
+        const isSameTeamGroup = isGroupProg && memDup && memCur && String(memDup.team_id) === String(memCur.team_id);
+        const isSameSquad = isSameTeamGroup && dupSquad === curSquad;
+        if (!isSameSquad) {
+            showToast(`Lot Code '${val}' is already assigned to another participant/squad!`, 'error');
             inputEl.style.borderColor = 'red';
             return;
         }
     }
 
     try {
-        const isGroupProg = (typeof RulesEngine !== 'undefined' && RulesEngine.isGroup) ? RulesEngine.isGroup(prog) : false;
         const memCur = reg ? (gMembers || []).find(m => String(m.id) === String(reg.member_id)) : null;
 
         if (isGroupProg && memCur && memCur.team_id) {
-            const sameTeamRegs = regsList.filter(r => {
-                if (r.program_id !== progId) return false;
-                const m = (gMembers || []).find(mItem => String(mItem.id) === String(r.member_id));
-                return m && String(m.team_id) === String(memCur.team_id);
-            });
+            const targetSquadRegs = resolveSquadSiblingRegistrations(reg, prog);
             const bulkUpdates = [];
-            sameTeamRegs.forEach(r => {
+            targetSquadRegs.forEach(r => {
                 bulkUpdates.push({ id: r.id, lot_code: val });
                 r.lot_code = val;
             });
             await FestDB.bulkUpdateLotCodes(bulkUpdates);
             inputEl.classList.add('saved-flash');
             inputEl.style.borderColor = '';
-            showToast(`Saved Team Lot Code '${val}' for ${bulkUpdates.length} group members`, 'success');
+            showToast(`Saved Squad ${curSquad} Lot Code '${val}' for ${bulkUpdates.length} members`, 'success');
             await refreshAllData(false);
             return;
         }
@@ -12788,7 +12867,7 @@ window.autoAssignLotsForProg = async function(progId) {
     }
     const isProgDeployed = (prog.status === 'deployed' && !prog.locked);
     const isLiveOnStage = isProgDeployed && (prog.active_code !== null && prog.active_code !== undefined && prog.active_code !== '');
-    const isTimerActive = isProgDeployed && prog.timer_state && (prog.timer_state.status === 'running' || prog.timer_state.status === 'paused' || prog.timer_state.running);
+    const isTimerActive = isProgDeployed && isProgramTimerActive(prog);
     if (isLiveOnStage || isTimerActive) {
         showToast("Cannot auto-assign lots while a candidate is live on stage.", "warning");
         return;
@@ -12817,21 +12896,45 @@ window.autoAssignLotsForProg = async function(progId) {
     if (isGroupProg) {
         // GROUP PROGRAMME: Assign 1 Lot Code per TEAM SQUAD
         const membersList = (window.gMembers && window.gMembers.length > 0) ? window.gMembers : (gMembers || []);
+        const squadsMap = _readSquadsCacheMap();
+        const maxSquads = (typeof RulesEngine !== 'undefined' && RulesEngine.getProgramMaxSquads)
+            ? RulesEngine.getProgramMaxSquads(prog)
+            : (prog.max_squads || 1);
+        const maxPerSquad = prog.max_team_entries || prog.group_members_limit || 1;
+
         const squadMap = new Map(); // squadKey: `${teamId}__${squadCode}` -> Array of regs
         regs.forEach(r => {
             const mem = membersList.find(m => String(m.id) === String(r.member_id));
             const teamId = mem ? (mem.team_id || 'no_team') : 'no_team';
-            const squadCode = String(r.squad_code || '1');
+            const squadCode = getRegistrationSquadCode(r, squadsMap);
             const key = `${teamId}__${squadCode}`;
             if (!squadMap.has(key)) squadMap.set(key, []);
             squadMap.get(key).push(r);
         });
 
+        // Self-healing chunking fallback if DB dropped squad_code and multiple squads collapsed into squad '1'
+        if (maxSquads > 1 && maxPerSquad >= 1) {
+            const entries = Array.from(squadMap.entries());
+            entries.forEach(([key, teamRegs]) => {
+                if (key.endsWith('__1') && teamRegs.length > maxPerSquad) {
+                    const teamId = key.slice(0, -3);
+                    squadMap.delete(key);
+                    for (let i = 0; i < teamRegs.length; i += maxPerSquad) {
+                        const sqNum = String(Math.floor(i / maxPerSquad) + 1);
+                        const chunk = teamRegs.slice(i, i + maxPerSquad);
+                        squadMap.set(`${teamId}__${sqNum}`, chunk);
+                        chunk.forEach(cr => { cr.squad_code = sqNum; });
+                    }
+                }
+            });
+        }
+
         // Determine which squads are already locked/graded
         const lockedSquadKeys = new Set();
         const reservedLots = new Set();
         squadMap.forEach((squadRegs, key) => {
-            const gradedReg = squadRegs.find(r => isRegistrationGraded(r.id, progId) && r.lot_code && r.lot_code.trim());
+            const anyGraded = squadRegs.some(r => isRegistrationGraded(r.id, progId));
+            const gradedReg = anyGraded ? squadRegs.find(r => r.lot_code && r.lot_code.trim()) : null;
             if (gradedReg) {
                 lockedSquadKeys.add(key);
                 reservedLots.add(gradedReg.lot_code.trim().toUpperCase());
@@ -13023,13 +13126,13 @@ function renderStandingsTable() {
             <tr style="${r.isAbsent ? 'opacity:0.5; background:#fee2e2;' : ''}">
                 <td>${rankBadge}</td>
                 <td><b>${escapeHtml(r.reg.lot_code || '-')}</b></td>
-                <td><b>${escapeHtml(r.mem.chest_number || '-')}</b></td>
+                <td><b>${escapeHtml(r.reg._combinedChestNos || r.mem.chest_number || '-')}</b></td>
                 <td>
                     <a href="javascript:void(0)" onclick="openAdminCriteriaModal('${r.reg.id}')" class="font-600 text-0 hover-underline" title="Click to view criteria breakdown">
-                        ${escapeHtml(r.mem.name || 'Candidate')}
+                        ${escapeHtml(r.reg._combinedNames || r.mem.name || 'Candidate')}
                     </a>
                 </td>
-                <td>${escapeHtml(r.tm.name || '-')}</td>
+                <td>${escapeHtml(r.reg._teamName || r.tm.name || '-')}</td>
                 ${scoreCells}
                 <td><small class="text-muted">${escapeHtml(r.reg.duration_used || '-')}</small></td>
                 <td style="text-align:center; font-weight:bold; font-size:15px; color:var(--blue);">${awardCell}</td>
@@ -13055,7 +13158,7 @@ window.openAdminCriteriaModal = function(regId) {
     const prog = (gPrograms || []).find(p => p.id === reg.program_id);
     if (!prog) return showToast("Programme not found", "error");
 
-    const mem = membersList.find(m => m.id === reg.member_id) || {};
+    const mem = (gMembers || []).find(m => m.id === reg.member_id) || {};
     const tm = (gTeams || []).find(t => t.id === mem.team_id) || { name: 'Independent / Unassigned' };
 
     const mode = RulesEngine.getActiveScoringMode();
@@ -13077,12 +13180,16 @@ window.openAdminCriteriaModal = function(regId) {
     if (!contentEl) return;
 
     const isAbsent = (reg.status === 'cancelled');
-    const candScores = (gScores || []).filter(s => s.registration_id === regId);
     const judgesList = getProgramJudgesInfo(prog);
 
-    // Rank & Candidate score computation
+    // Rank & Candidate score computation (multi-squad / group aware)
     const rankData = RulesEngine.rankProgramCandidates(prog, gRegistrations, gMembers, gScores, gTeams);
-    const candRank = rankData.ranked.find(c => c.reg.id === regId);
+    const candRank = rankData.ranked.find(c =>
+        c.reg.id === regId || (c.reg._siblingRegs && c.reg._siblingRegs.some(sr => sr.id === regId))
+    );
+    const candScores = (candRank && Array.isArray(candRank.scores) && candRank.scores.length > 0)
+        ? candRank.scores
+        : (gScores || []).filter(s => s.registration_id === regId);
 
     // Header Candidate Summary Card
     const rankBadgeHtml = (candRank && candRank.rank !== '-' && candRank.rank <= 3)
@@ -13093,19 +13200,29 @@ window.openAdminCriteriaModal = function(regId) {
         ? `<span class="badge badge-blue fs-13 font-700">${candRank.formattedPoints} pts</span>`
         : `<span class="text-muted fs-13 font-600">0 pts</span>`;
 
+    const displayCandidateTitle = (candRank && candRank.reg && candRank.reg._combinedNames)
+        ? candRank.reg._combinedNames
+        : (mem.name || 'Candidate');
+    const displayChest = (candRank && candRank.reg && candRank.reg._combinedChestNos)
+        ? candRank.reg._combinedChestNos
+        : (mem.chest_number || '—');
+    const displayTeam = (candRank && candRank.reg && candRank.reg._teamName)
+        ? candRank.reg._teamName
+        : tm.name;
+
     let summaryHtml = `
         <div class="card mb-3" style="background: var(--surface-2, #f8fafc); border: 1px solid var(--border); border-radius: var(--r-md, 8px); padding: 12px 16px;">
             <div class="flex justify-between items-c flex-wrap gap-2">
                 <div class="flex items-c gap-3">
                     <div style="font-size: 20px;">${rankBadgeHtml}</div>
                     <div>
-                        <div class="font-800 fs-15 text-0">${escapeHtml(mem.name || 'Candidate')}</div>
-                        <div class="fs-12 text-muted flex items-c gap-2">
+                        <div class="font-800 fs-15 text-0">${escapeHtml(displayCandidateTitle)}</div>
+                        <div class="fs-12 text-muted flex items-c gap-2 flex-wrap">
                             <span>Lot: <b class="text-blue font-mono font-700">${reg.lot_code || '—'}</b></span>
                             <span>·</span>
-                            <span>Chest: <b>${mem.chest_number || '—'}</b></span>
+                            <span>Chest: <b>${escapeHtml(displayChest)}</b></span>
                             <span>·</span>
-                            <span>Team: <b>${escapeHtml(tm.name)}</b></span>
+                            <span>Team: <b>${escapeHtml(displayTeam)}</b></span>
                         </div>
                     </div>
                 </div>
@@ -14752,38 +14869,75 @@ window.publishAllUpliftPrograms = async function(targetTeamId) {
 let gCurrentIndivFilter = 'all';
 window.gCurrentIndivFilter = gCurrentIndivFilter;
 
+function matchesIndivSectionRule(student, targetSection) {
+    if (!targetSection || targetSection === 'all') return true;
+    const mem = (student && student.mem) ? student.mem : student;
+    if (!mem) return false;
+    const mSec = String(mem.section || mem.category || '').trim().toLowerCase();
+    const tSec = String(targetSection || '').trim().toLowerCase();
+    if (!mSec || !tSec) return false;
+
+    // Strict Sub Junior isolation guard
+    const mIsSub = mSec.includes('sub-junior') || mSec.includes('sub junior') || mSec === 'sj' || mSec === 'subjr';
+    const tIsSub = tSec.includes('sub-junior') || tSec.includes('sub junior') || tSec === 'sj' || tSec === 'subjr';
+    if (mIsSub !== tIsSub) return false;
+    if (mIsSub && tIsSub) return true;
+
+    if (typeof RulesEngine !== 'undefined') {
+        if (typeof RulesEngine.isCore === 'function' && RulesEngine.isCore(tSec)) {
+            return RulesEngine.isCore(mSec);
+        }
+        if (typeof RulesEngine.isPrime === 'function' && RulesEngine.isPrime(tSec)) {
+            return RulesEngine.isPrime(mSec);
+        }
+    }
+
+    const mClean = mSec.replace(/\s+zone$/i, '').trim();
+    const tClean = tSec.replace(/\s+zone$/i, '').trim();
+    return mSec === tSec || mClean === tClean || (tClean && mClean.includes(tClean));
+}
+window.matchesIndivSectionRule = matchesIndivSectionRule;
+
+function getActiveNonPublicZones(standings = null) {
+    const isExcluded = (s) => {
+        const low = String(s || '').trim().toLowerCase();
+        if (!low) return true;
+        if (typeof RulesEngine !== 'undefined' && typeof RulesEngine.isPublic === 'function' && RulesEngine.isPublic(low)) return true;
+        return low.includes('public') || low === 'general' || low === 'open' || low === 'common';
+    };
+
+    const collectFrom = (items, extractor) => {
+        const set = new Set();
+        (items || []).forEach(it => {
+            const raw = String(extractor(it) || '').trim();
+            if (raw && !isExcluded(raw)) set.add(raw);
+        });
+        return Array.from(set);
+    };
+
+    let zones = collectFrom(gRules, r => r.section);
+    if (zones.length === 0) zones = collectFrom(gPrograms, p => p.section);
+    if (zones.length === 0 && standings && Array.isArray(standings.students)) {
+        zones = collectFrom(standings.students, s => s.mem && (s.mem.section || s.mem.category));
+    }
+    if (zones.length === 0) zones = collectFrom(gMembers, m => m.section || m.category);
+    if (zones.length === 0) zones = ['Core Zone', 'Prime Zone'];
+    return zones;
+}
+
 window.renderIndivSectionPills = function() {
-    const container = document.getElementById('indivSectionFilterPills') || document.querySelector('.indiv-section-pills');
+    const container = document.getElementById('indivSectionPillsContainer')
+        || document.getElementById('indivSectionFilterPills')
+        || document.querySelector('.indiv-section-pills');
     if (!container) return;
 
-    // 1. Gather distinct sections from gRules, falling back to gMembers and gPrograms
-    const secSet = new Set();
-    (gRules || []).forEach(r => {
-        if (r.section && !r.section.toLowerCase().includes('public') && r.section.toLowerCase() !== 'general') {
-            secSet.add(r.section.trim());
-        }
-    });
-    if (secSet.size === 0) {
-        (gMembers || []).forEach(m => {
-            const s = (m.section || m.category || '').trim();
-            if (s && !s.toLowerCase().includes('public') && s.toLowerCase() !== 'general') secSet.add(s);
-        });
-        (gPrograms || []).forEach(p => {
-            const s = (p.section || '').trim();
-            if (s && !s.toLowerCase().includes('public') && s.toLowerCase() !== 'general') secSet.add(s);
-        });
-    }
-    if (secSet.size === 0) {
-        secSet.add('Junior');
-        secSet.add('Senior');
-    }
-    const distinctSections = Array.from(secSet);
+    const distinctSections = getActiveNonPublicZones();
 
     // Validate active filter
     const curLower = (window.gCurrentIndivFilter || 'all').toLowerCase();
-    const hasMatch = curLower === 'all' || distinctSections.some(s => {
+    const hasMatch = curLower === 'all' || curLower === 'stage' || curLower === 'nonstage' || distinctSections.some(s => {
         const sLow = s.toLowerCase();
-        return sLow === curLower || (typeof window.matchesMemberSectionFilter === 'function' && window.matchesMemberSectionFilter({ section: s }, curLower));
+        return sLow === curLower || matchesIndivSectionRule({ section: s }, curLower);
     });
     if (!hasMatch) {
         window.gCurrentIndivFilter = 'all';
@@ -14796,16 +14950,28 @@ window.renderIndivSectionPills = function() {
         const cleanSec = sec.replace(/\s+Zone$/i, '');
         const isSel = (window.gCurrentIndivFilter.toLowerCase() === sec.toLowerCase() || window.gCurrentIndivFilter.toLowerCase() === cleanSec.toLowerCase());
         const sLow = sec.toLowerCase();
-        const iconClass = (sLow.includes('junior') || sLow.includes('child') || sLow.includes('sub') || sLow.includes('core'))
+        const isCoreLike = (typeof RulesEngine !== 'undefined' && RulesEngine.isCore) ? RulesEngine.isCore(sec) : (sLow.includes('junior') || sLow.includes('core'));
+        const isPrimeLike = (typeof RulesEngine !== 'undefined' && RulesEngine.isPrime) ? RulesEngine.isPrime(sec) : (sLow.includes('senior') || sLow.includes('prime'));
+        const iconClass = (isCoreLike || sLow.includes('child') || sLow.includes('sub'))
             ? 'fa-child'
-            : (sLow.includes('senior') || sLow.includes('prime') || sLow.includes('grad') ? 'fa-user-graduate' : 'fa-award');
+            : (isPrimeLike || sLow.includes('grad') ? 'fa-user-graduate' : 'fa-award');
+        const pillVariant = isCoreLike ? 'indiv-section-pill--core' : (isPrimeLike ? 'indiv-section-pill--prime' : '');
 
         html += `
-            <button type="button" class="indiv-section-pill ${isSel ? 'active' : ''}" data-section="${escapeHtml(sec)}" onclick="filterIndivLeaderboard('${escapeHtml(sec)}')" title="${escapeHtml(cleanSec)} Only">
+            <button type="button" class="indiv-section-pill ${pillVariant} ${isSel ? 'active' : ''}" data-section="${escapeHtml(sec)}" onclick="filterIndivLeaderboard('${escapeHtml(sec)}')" title="${escapeHtml(cleanSec)} Only">
                 <i class="fas ${iconClass}"></i> ${escapeHtml(cleanSec)}
             </button>
         `;
     });
+
+    html += `
+        <button type="button" class="indiv-section-pill indiv-section-pill--stage ${curLower === 'stage' ? 'active' : ''}" id="indivFilter_stage" data-section="stage" onclick="filterIndivLeaderboard('stage')" title="Stage Events Only (Star of the Fest)">
+            <i class="fas fa-star"></i> Stage
+        </button>
+        <button type="button" class="indiv-section-pill indiv-section-pill--nonstage ${curLower === 'nonstage' ? 'active' : ''}" id="indivFilter_nonstage" data-section="nonstage" onclick="filterIndivLeaderboard('nonstage')" title="Non-Stage Events Only (Pen of the Fest)">
+            <i class="fas fa-pen-nib"></i> Non-Stage
+        </button>
+    `;
 
     container.innerHTML = html;
 };
@@ -14813,7 +14979,9 @@ window.renderIndivSectionPills = function() {
 function filterIndivLeaderboard(section) {
     window.gCurrentIndivFilter = section || 'all';
     gCurrentIndivFilter = window.gCurrentIndivFilter;
-    const container = document.getElementById('indivSectionFilterPills') || document.querySelector('.indiv-section-pills');
+    const container = document.getElementById('indivSectionPillsContainer')
+        || document.getElementById('indivSectionFilterPills')
+        || document.querySelector('.indiv-section-pills');
     if (container) {
         container.querySelectorAll('.indiv-section-pill').forEach(btn => {
             const btnSec = btn.getAttribute('data-section') || 'all';
@@ -14879,26 +15047,26 @@ function renderLeaderboards() {
     const standings = RulesEngine.calculateChampionships(
         gPrograms, gRegistrations, gMembers, gTeams, gScores, gDisciplineScores
     );
+    const publishedCount = standings.publishedCount !== undefined
+        ? standings.publishedCount
+        : (gPrograms || []).filter(p => p.status === 'completed' && p.is_published).length;
 
-    // 1. RENDER TOP 3 TEAMS + JUNIOR & SENIOR CHAMPIONS PODIUM SHOWCASE
+    // 1. RENDER TOP TEAMS ROW + INDIVIDUAL & SPECIALIST CHAMPIONS ROW
     if (podiumContainer) {
-        const t1 = standings.teams && standings.teams.length > 0 ? standings.teams[0] : null;
-        const t2 = standings.teams && standings.teams.length > 1 ? standings.teams[1] : null;
-        const t3 = standings.teams && standings.teams.length > 2 ? standings.teams[2] : null;
-
-        // Separate Junior and Senior top performers
-        const juniorStudents = (standings.students || []).filter(s => (s.mem.section || '').toLowerCase().includes('junior'));
-        const seniorStudents = (standings.students || []).filter(s => (s.mem.section || '').toLowerCase().includes('senior'));
-        const topJunior = juniorStudents.length > 0 ? juniorStudents[0] : null;
-        const topSenior = seniorStudents.length > 0 ? seniorStudents[0] : null;
+        const teamsList = standings.teams || [];
+        const t1 = teamsList.length > 0 ? teamsList[0] : null;
+        const t2 = teamsList.length > 1 ? teamsList[1] : null;
+        const t3 = teamsList.length > 2 ? teamsList[2] : null;
 
         const svgPodiumTrophyGold = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.45 1-1 1H8v4h8v-4h-1c-.55 0-1-.45-1-1v-2.34"/><rect x="6" y="2" width="12" height="12" rx="2"/></svg>';
         const svgPodiumMedalSilver = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="6"/><path d="M15.477 12.89 17 22l-5-3-5 3 1.523-9.11"/></svg>';
         const svgPodiumMedalBronze = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="6"/><path d="m9 12 3-3 3 3"/><path d="M12 9v6"/></svg>';
         const svgPodiumJunior = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="7" r="4"/><path d="M5.5 21a8.38 8.38 0 0 1 13 0"/></svg>';
         const svgPodiumSenior = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 10v6M2 10l10-5 10 5-10 5z"/><path d="M6 12v5c0 2 2 3 6 3s6-1 6-3v-5"/></svg>';
+        const svgPodiumStar = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>';
+        const svgPodiumPen = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/><path d="M2 2l7.586 7.586"/><circle cx="11" cy="11" r="2"/></svg>';
 
-        let podiumHtml = '';
+        let teamsRowHtml = '';
 
         // --- Card 1: 1st Place Champion Team ---
         if (t1) {
@@ -14907,7 +15075,7 @@ function renderLeaderboards() {
                 ? `<span class="podium-margin-pill podium-margin-pill--lead"><i class="fas fa-arrow-up"></i> +${RulesEngine.formatPointNumber(leadMargin)} pts lead</span>`
                 : (t2 && leadMargin === 0 ? `<span class="podium-margin-pill podium-margin-pill--lead">Tied for Lead</span>` : '');
 
-            podiumHtml += `
+            teamsRowHtml += `
                 <div class="podium-card podium-card--gold" onclick="openTeamDetailModal('${t1.id}')" title="Click to view full team breakdown">
                     <div>
                         <div class="podium-card__top">
@@ -14921,6 +15089,7 @@ function renderLeaderboards() {
                         </div>
                         <div class="podium-score-wrap">
                             <span class="podium-score-val">${RulesEngine.formatPointNumber(t1.total)}</span>
+                            <span class="podium-score-denom">/${publishedCount}</span>
                             <span class="podium-score-unit">PTS</span>
                             ${marginHtml}
                         </div>
@@ -14943,7 +15112,7 @@ function renderLeaderboards() {
                 </div>
             `;
         } else {
-            podiumHtml += `
+            teamsRowHtml += `
                 <div class="podium-card podium-card--gold" style="opacity: 0.7;">
                     <div>
                         <div class="podium-card__top">
@@ -14953,7 +15122,8 @@ function renderLeaderboards() {
                         <div class="podium-title">Awaiting Teams</div>
                         <div class="podium-subtitle">No registered teams yet</div>
                         <div class="podium-score-wrap">
-                            <span class="podium-score-val">0.0</span>
+                            <span class="podium-score-val">0</span>
+                            <span class="podium-score-denom">/${publishedCount}</span>
                             <span class="podium-score-unit">PTS</span>
                         </div>
                     </div>
@@ -14968,7 +15138,7 @@ function renderLeaderboards() {
                 ? `<span class="podium-margin-pill podium-margin-pill--behind">-${RulesEngine.formatPointNumber(deficit)} from lead</span>`
                 : (deficit === 0 ? `<span class="podium-margin-pill podium-margin-pill--lead">Tied for Lead</span>` : '');
 
-            podiumHtml += `
+            teamsRowHtml += `
                 <div class="podium-card podium-card--silver" onclick="openTeamDetailModal('${t2.id}')" title="Click to view full team breakdown">
                     <div>
                         <div class="podium-card__top">
@@ -14982,6 +15152,7 @@ function renderLeaderboards() {
                         </div>
                         <div class="podium-score-wrap">
                             <span class="podium-score-val">${RulesEngine.formatPointNumber(t2.total)}</span>
+                            <span class="podium-score-denom">/${publishedCount}</span>
                             <span class="podium-score-unit">PTS</span>
                             ${deficitHtml}
                         </div>
@@ -15004,7 +15175,7 @@ function renderLeaderboards() {
                 </div>
             `;
         } else {
-            podiumHtml += `
+            teamsRowHtml += `
                 <div class="podium-card podium-card--silver" style="opacity: 0.6;">
                     <div>
                         <div class="podium-card__top">
@@ -15014,7 +15185,8 @@ function renderLeaderboards() {
                         <div class="podium-title">Runner-Up Open</div>
                         <div class="podium-subtitle">Awaiting competitor</div>
                         <div class="podium-score-wrap">
-                            <span class="podium-score-val">0.0</span>
+                            <span class="podium-score-val">0</span>
+                            <span class="podium-score-denom">/${publishedCount}</span>
                             <span class="podium-score-unit">PTS</span>
                         </div>
                     </div>
@@ -15022,9 +15194,9 @@ function renderLeaderboards() {
             `;
         }
 
-        // --- Card 3: 3rd Place 2nd Runner-Up ---
+        // --- Card 3: 3rd Place (Omitted cleanly when fewer than 3 teams exist) ---
         if (t3) {
-            podiumHtml += `
+            teamsRowHtml += `
                 <div class="podium-card podium-card--bronze" onclick="openTeamDetailModal('${t3.id}')" title="Click to view full team breakdown">
                     <div>
                         <div class="podium-card__top">
@@ -15038,6 +15210,7 @@ function renderLeaderboards() {
                         </div>
                         <div class="podium-score-wrap">
                             <span class="podium-score-val">${RulesEngine.formatPointNumber(t3.total)}</span>
+                            <span class="podium-score-denom">/${publishedCount}</span>
                             <span class="podium-score-unit">PTS</span>
                         </div>
                         <div class="podium-stats-block">
@@ -15058,67 +15231,116 @@ function renderLeaderboards() {
                     </div>
                 </div>
             `;
-        } else {
-            podiumHtml += `
-                <div class="podium-card podium-card--bronze" style="opacity: 0.5;">
-                    <div>
-                        <div class="podium-card__top">
-                            <span class="podium-tag"><i class="fas fa-award"></i> 3rd Place</span>
-                            <span class="podium-trophy-icon">${svgPodiumMedalBronze}</span>
-                        </div>
-                        <div class="podium-title">3rd Place Open</div>
-                        <div class="podium-subtitle">Awaiting competitor</div>
-                        <div class="podium-score-wrap">
-                            <span class="podium-score-val">0.0</span>
-                            <span class="podium-score-unit">PTS</span>
-                        </div>
-                    </div>
-                </div>
-            `;
         }
 
-        // --- Card 4: Junior Individual Champion ---
-        if (topJunior && topJunior.total > 0) {
-            podiumHtml += `
-                <div class="podium-card podium-card--junior" onclick="openMemberDetailModal('${topJunior.mem.id}')" title="Click to view junior champion record">
+        // --- Row 2: Dynamic Non-Public Zone Champions + Star of the Fest + Pen of the Fest ---
+        let awardsRowHtml = '';
+        const activeZones = getActiveNonPublicZones(standings);
+
+        activeZones.forEach(zone => {
+            const zoneShort = zone.replace(/\s+Zone$/i, '').trim() || zone;
+            const isCoreLike = (typeof RulesEngine !== 'undefined' && RulesEngine.isCore) ? RulesEngine.isCore(zone) : (zoneShort.toLowerCase().includes('junior') || zoneShort.toLowerCase().includes('core'));
+            const isPrimeLike = (typeof RulesEngine !== 'undefined' && RulesEngine.isPrime) ? RulesEngine.isPrime(zone) : (zoneShort.toLowerCase().includes('senior') || zoneShort.toLowerCase().includes('prime'));
+            const cardCls = isCoreLike ? 'podium-card--core' : (isPrimeLike ? 'podium-card--prime' : 'podium-card--mvp');
+            const badgeCls = isCoreLike ? 'badge-teal' : (isPrimeLike ? 'badge-violet' : 'badge-amber');
+            const iconCls = isCoreLike ? 'fa-child' : (isPrimeLike ? 'fa-user-graduate' : 'fa-award');
+            const svgIcon = isCoreLike ? svgPodiumJunior : svgPodiumSenior;
+
+            const zoneStudents = (standings.students || []).filter(s => matchesIndivSectionRule(s, zone));
+            const champ = zoneStudents.length > 0 ? zoneStudents[0] : null;
+
+            if (champ && champ.total > 0) {
+                awardsRowHtml += `
+                    <div class="podium-card ${cardCls}" onclick="openMemberDetailModal('${champ.mem.id}')" title="Click to view ${escapeHtml(zoneShort)} champion record">
+                        <div>
+                            <div class="podium-card__top">
+                                <span class="podium-tag"><i class="fas ${iconCls}"></i> ${escapeHtml(zoneShort)} Champion</span>
+                                <span class="podium-trophy-icon">${svgIcon}</span>
+                            </div>
+                            <div class="podium-title">${escapeHtml(champ.mem.name)}</div>
+                            <div class="podium-subtitle">
+                                <span class="badge ${badgeCls} fs-11 font-mono">Chest #${escapeHtml(champ.mem.chest_number || '-')}</span>
+                                <span>&bull; ${escapeHtml(champ.teamName)}</span>
+                            </div>
+                            <div class="podium-score-wrap">
+                                <span class="podium-score-val">${RulesEngine.formatPointNumber(champ.total)}</span>
+                                <span class="podium-score-unit">PTS</span>
+                                <span class="podium-margin-pill podium-margin-pill--lead"><i class="fas fa-star"></i> ${escapeHtml(zoneShort)} MVP</span>
+                            </div>
+                            <div class="podium-stats-row">
+                                <span>1st Wins: <strong>${(champ.wins?.first || 0)}</strong></span>
+                                <span>Total: <strong>${RulesEngine.formatPointNumber(champ.total)}</strong> pts</span>
+                            </div>
+                        </div>
+                        <div class="podium-footer-action">
+                            <span>View ${escapeHtml(zoneShort)} Record</span>
+                            <i class="fas fa-arrow-right"></i>
+                        </div>
+                    </div>
+                `;
+            } else {
+                awardsRowHtml += `
+                    <div class="podium-card ${cardCls}" style="opacity: 0.6;">
+                        <div>
+                            <div class="podium-card__top">
+                                <span class="podium-tag"><i class="fas ${iconCls}"></i> ${escapeHtml(zoneShort)} Champion</span>
+                                <span class="podium-trophy-icon">${svgIcon}</span>
+                            </div>
+                            <div class="podium-title">${escapeHtml(zoneShort)} Champion</div>
+                            <div class="podium-subtitle">Awaiting ${escapeHtml(zoneShort)} Results</div>
+                            <div class="podium-score-wrap">
+                                <span class="podium-score-val">0</span>
+                                <span class="podium-score-unit">PTS</span>
+                            </div>
+                        </div>
+                    </div>
+                `;
+            }
+        });
+
+        // --- Star of the Fest (Stage Topper) ---
+        const star = standings.starOfFest;
+        if (star && star.stagePoints > 0) {
+            awardsRowHtml += `
+                <div class="podium-card podium-card--star" onclick="openMemberDetailModal('${star.mem.id}')" title="Click to view Star of the Fest record">
                     <div>
                         <div class="podium-card__top">
-                            <span class="podium-tag"><i class="fas fa-child"></i> Junior Champion</span>
-                            <span class="podium-trophy-icon">${svgPodiumJunior}</span>
+                            <span class="podium-tag"><i class="fas fa-star"></i> Star of the Fest</span>
+                            <span class="podium-trophy-icon">${svgPodiumStar}</span>
                         </div>
-                        <div class="podium-title">${escapeHtml(topJunior.mem.name)}</div>
+                        <div class="podium-title">${escapeHtml(star.mem.name)}</div>
                         <div class="podium-subtitle">
-                            <span class="badge badge-teal fs-11 font-mono">Chest #${escapeHtml(topJunior.mem.chest_number || '-')}</span>
-                            <span>&bull; ${escapeHtml(topJunior.teamName)}</span>
+                            <span class="badge badge-amber fs-11 font-mono">Chest #${escapeHtml(star.mem.chest_number || '-')}</span>
+                            <span>&bull; ${escapeHtml(star.teamName)}</span>
                         </div>
                         <div class="podium-score-wrap">
-                            <span class="podium-score-val">${RulesEngine.formatPointNumber(topJunior.total)}</span>
+                            <span class="podium-score-val">${RulesEngine.formatPointNumber(star.stagePoints)}</span>
                             <span class="podium-score-unit">PTS</span>
-                            <span class="podium-margin-pill podium-margin-pill--lead"><i class="fas fa-star"></i> Junior MVP</span>
+                            <span class="podium-margin-pill podium-margin-pill--lead"><i class="fas fa-microphone-alt"></i> Stage Topper</span>
                         </div>
                         <div class="podium-stats-row">
-                            <span>1st Wins: <strong>${(topJunior.wins?.first || 0)}</strong></span>
-                            <span>Junior Topper</span>
+                            <span>Stage 1st: <strong>${(star.stageWins?.first || 0)}</strong></span>
+                            <span>Total: <strong>${RulesEngine.formatPointNumber(star.total)}</strong> pts</span>
                         </div>
                     </div>
                     <div class="podium-footer-action">
-                        <span>View Junior Record</span>
+                        <span>View Stage Record</span>
                         <i class="fas fa-arrow-right"></i>
                     </div>
                 </div>
             `;
         } else {
-            podiumHtml += `
-                <div class="podium-card podium-card--junior" style="opacity: 0.6;">
+            awardsRowHtml += `
+                <div class="podium-card podium-card--star" style="opacity: 0.6;">
                     <div>
                         <div class="podium-card__top">
-                            <span class="podium-tag"><i class="fas fa-child"></i> Junior Champion</span>
-                            <span class="podium-trophy-icon">${svgPodiumJunior}</span>
+                            <span class="podium-tag"><i class="fas fa-star"></i> Star of the Fest</span>
+                            <span class="podium-trophy-icon">${svgPodiumStar}</span>
                         </div>
-                        <div class="podium-title">Junior Champion</div>
-                        <div class="podium-subtitle">Awaiting Junior Results</div>
+                        <div class="podium-title">Star of the Fest</div>
+                        <div class="podium-subtitle">Awaiting Stage Results</div>
                         <div class="podium-score-wrap">
-                            <span class="podium-score-val">0.0</span>
+                            <span class="podium-score-val">0</span>
                             <span class="podium-score-unit">PTS</span>
                         </div>
                     </div>
@@ -15126,48 +15348,49 @@ function renderLeaderboards() {
             `;
         }
 
-        // --- Card 5: Senior Individual Champion ---
-        if (topSenior && topSenior.total > 0) {
-            podiumHtml += `
-                <div class="podium-card podium-card--senior" onclick="openMemberDetailModal('${topSenior.mem.id}')" title="Click to view senior champion record">
+        // --- Pen of the Fest (Non-Stage Topper) ---
+        const pen = standings.penOfFest;
+        if (pen && pen.nonStagePoints > 0) {
+            awardsRowHtml += `
+                <div class="podium-card podium-card--pen" onclick="openMemberDetailModal('${pen.mem.id}')" title="Click to view Pen of the Fest record">
                     <div>
                         <div class="podium-card__top">
-                            <span class="podium-tag"><i class="fas fa-user-graduate"></i> Senior Champion</span>
-                            <span class="podium-trophy-icon">${svgPodiumSenior}</span>
+                            <span class="podium-tag"><i class="fas fa-pen-nib"></i> Pen of the Fest</span>
+                            <span class="podium-trophy-icon">${svgPodiumPen}</span>
                         </div>
-                        <div class="podium-title">${escapeHtml(topSenior.mem.name)}</div>
+                        <div class="podium-title">${escapeHtml(pen.mem.name)}</div>
                         <div class="podium-subtitle">
-                            <span class="badge badge-violet fs-11 font-mono">Chest #${escapeHtml(topSenior.mem.chest_number || '-')}</span>
-                            <span>&bull; ${escapeHtml(topSenior.teamName)}</span>
+                            <span class="badge badge-green fs-11 font-mono">Chest #${escapeHtml(pen.mem.chest_number || '-')}</span>
+                            <span>&bull; ${escapeHtml(pen.teamName)}</span>
                         </div>
                         <div class="podium-score-wrap">
-                            <span class="podium-score-val">${RulesEngine.formatPointNumber(topSenior.total)}</span>
+                            <span class="podium-score-val">${RulesEngine.formatPointNumber(pen.nonStagePoints)}</span>
                             <span class="podium-score-unit">PTS</span>
-                            <span class="podium-margin-pill podium-margin-pill--lead"><i class="fas fa-crown"></i> Senior MVP</span>
+                            <span class="podium-margin-pill podium-margin-pill--lead"><i class="fas fa-feather-alt"></i> Non-Stage Topper</span>
                         </div>
                         <div class="podium-stats-row">
-                            <span>1st Wins: <strong>${(topSenior.wins?.first || 0)}</strong></span>
-                            <span>Senior Topper</span>
+                            <span>Non-Stg 1st: <strong>${(pen.nonStageWins?.first || 0)}</strong></span>
+                            <span>Total: <strong>${RulesEngine.formatPointNumber(pen.total)}</strong> pts</span>
                         </div>
                     </div>
                     <div class="podium-footer-action">
-                        <span>View Senior Record</span>
+                        <span>View Non-Stage Record</span>
                         <i class="fas fa-arrow-right"></i>
                     </div>
                 </div>
             `;
         } else {
-            podiumHtml += `
-                <div class="podium-card podium-card--senior" style="opacity: 0.6;">
+            awardsRowHtml += `
+                <div class="podium-card podium-card--pen" style="opacity: 0.6;">
                     <div>
                         <div class="podium-card__top">
-                            <span class="podium-tag"><i class="fas fa-user-graduate"></i> Senior Champion</span>
-                            <span class="podium-trophy-icon">${svgPodiumSenior}</span>
+                            <span class="podium-tag"><i class="fas fa-pen-nib"></i> Pen of the Fest</span>
+                            <span class="podium-trophy-icon">${svgPodiumPen}</span>
                         </div>
-                        <div class="podium-title">Senior Champion</div>
-                        <div class="podium-subtitle">Awaiting Senior Results</div>
+                        <div class="podium-title">Pen of the Fest</div>
+                        <div class="podium-subtitle">Awaiting Non-Stage Results</div>
                         <div class="podium-score-wrap">
-                            <span class="podium-score-val">0.0</span>
+                            <span class="podium-score-val">0</span>
                             <span class="podium-score-unit">PTS</span>
                         </div>
                     </div>
@@ -15175,7 +15398,10 @@ function renderLeaderboards() {
             `;
         }
 
-        podiumContainer.innerHTML = podiumHtml;
+        podiumContainer.innerHTML = `
+            <div class="reports-podium-row reports-podium-row--teams">${teamsRowHtml}</div>
+            <div class="reports-podium-row reports-podium-row--awards">${awardsRowHtml}</div>
+        `;
     }
 
     // 2. TEAM CHAMPIONSHIP TABLE
@@ -15194,30 +15420,44 @@ function renderLeaderboards() {
                     <td><b>${escapeHtml(t.name)}</b> <small class="text-muted">(${escapeHtml(t.code || '-')})</small></td>
                     <td style="text-align:right; font-family:var(--font-mono);">${RulesEngine.formatPointNumber(t.eventPoints)}</td>
                     <td style="text-align:right; font-family:var(--font-mono); color:${discColor}; font-weight:600;">${discSign}</td>
-                    <td style="text-align:right; font-family:var(--font-mono); font-weight:800; color:var(--blue); font-size:15px;">${RulesEngine.formatPointNumber(t.total)}</td>
+                    <td style="text-align:right; font-family:var(--font-mono);"><span style="font-weight:800; color:var(--blue); font-size:15px;">${RulesEngine.formatPointNumber(t.total)}</span><span style="font-size:11.5px; font-weight:600; color:var(--text-muted); margin-left:1px;">/${publishedCount}</span></td>
                 </tr>
             `;
         });
         teamBody.innerHTML = teamHtml;
     }
 
-    // 3. INDIVIDUAL CHAMPIONS TABLE (Filterable by Section dynamically)
-    let filteredStudents = standings.students || [];
-    if (window.gCurrentIndivFilter && window.gCurrentIndivFilter !== 'all') {
-        filteredStudents = filteredStudents.filter(s => {
-            if (typeof window.matchesMemberSectionFilter === 'function') {
-                return window.matchesMemberSectionFilter(s.mem, window.gCurrentIndivFilter);
-            }
-            const sec = (s.mem.section || s.mem.category || '').toLowerCase();
-            const target = window.gCurrentIndivFilter.toLowerCase();
-            return sec === target || sec.includes(target) || target.includes(sec);
-        });
+    // 3. INDIVIDUAL CHAMPIONS TABLE (Filterable by Section, Stage, or Non-Stage dynamically)
+    const activeFilter = (window.gCurrentIndivFilter || 'all');
+    const activeFilterLow = activeFilter.toLowerCase();
+    let filteredStudents = (standings.students || []).slice();
+
+    if (activeFilterLow === 'stage') {
+        filteredStudents = filteredStudents
+            .filter(s => (s.stagePoints || 0) > 0)
+            .sort((a, b) => {
+                if ((b.stagePoints || 0) !== (a.stagePoints || 0)) return (b.stagePoints || 0) - (a.stagePoints || 0);
+                if ((b.stageWins?.first || 0) !== (a.stageWins?.first || 0)) return (b.stageWins?.first || 0) - (a.stageWins?.first || 0);
+                if ((b.total || 0) !== (a.total || 0)) return (b.total || 0) - (a.total || 0);
+                return (b.wins?.first || 0) - (a.wins?.first || 0);
+            });
+    } else if (activeFilterLow === 'nonstage') {
+        filteredStudents = filteredStudents
+            .filter(s => (s.nonStagePoints || 0) > 0)
+            .sort((a, b) => {
+                if ((b.nonStagePoints || 0) !== (a.nonStagePoints || 0)) return (b.nonStagePoints || 0) - (a.nonStagePoints || 0);
+                if ((b.nonStageWins?.first || 0) !== (a.nonStageWins?.first || 0)) return (b.nonStageWins?.first || 0) - (a.nonStageWins?.first || 0);
+                if ((b.total || 0) !== (a.total || 0)) return (b.total || 0) - (a.total || 0);
+                return (b.wins?.first || 0) - (a.wins?.first || 0);
+            });
+    } else if (activeFilterLow !== 'all') {
+        filteredStudents = filteredStudents.filter(s => matchesIndivSectionRule(s, activeFilter));
     }
 
     const topStudents = filteredStudents.slice(0, 10);
     if (topStudents.length === 0) {
-        const filterName = (window.gCurrentIndivFilter && window.gCurrentIndivFilter !== 'all')
-            ? ` (${window.gCurrentIndivFilter.replace(/\s+Zone$/i, '')})`
+        const filterName = (activeFilterLow !== 'all')
+            ? ` (${activeFilterLow === 'stage' ? 'Stage' : (activeFilterLow === 'nonstage' ? 'Non-Stage' : activeFilter.replace(/\s+Zone$/i, ''))})`
             : '';
         indivBody.innerHTML = `<tr><td colspan="5" class="text-center text-muted" style="padding: 24px;">No individual champions found${filterName}.</td></tr>`;
     } else {
@@ -15225,9 +15465,8 @@ function renderLeaderboards() {
         topStudents.forEach((s, i) => {
             const sec = s.mem.section || s.mem.category || 'General';
             const cleanSec = sec.replace(/\s+Zone$/i, '');
-            const sLow = sec.toLowerCase();
-            const isJuniorLike = (sLow.includes('junior') || sLow.includes('core')) && !sLow.includes('sub');
-            const isSeniorLike = sLow.includes('senior') || sLow.includes('prime');
+            const isJuniorLike = (typeof RulesEngine !== 'undefined' && RulesEngine.isCore) ? RulesEngine.isCore(sec) : ((sec.toLowerCase().includes('junior') || sec.toLowerCase().includes('core')) && !sec.toLowerCase().includes('sub'));
+            const isSeniorLike = (typeof RulesEngine !== 'undefined' && RulesEngine.isPrime) ? RulesEngine.isPrime(sec) : (sec.toLowerCase().includes('senior') || sec.toLowerCase().includes('prime'));
             const secBadge = isJuniorLike
                 ? `<span class="badge badge-teal fs-11 font-600"><i class="fas fa-child mr-1"></i>${escapeHtml(cleanSec)}</span>`
                 : (isSeniorLike
@@ -15236,13 +15475,21 @@ function renderLeaderboards() {
 
             let champBadge = '';
             if (i === 0) {
-                if (window.gCurrentIndivFilter && window.gCurrentIndivFilter !== 'all') {
+                if (activeFilterLow === 'stage') {
+                    champBadge = `<span class="badge font-700 fs-10 ml-1" style="background: rgba(234, 88, 12, 0.14); color: #ea580c;"><i class="fas fa-star mr-1"></i>Star of the Fest</span>`;
+                } else if (activeFilterLow === 'nonstage') {
+                    champBadge = `<span class="badge font-700 fs-10 ml-1" style="background: rgba(5, 150, 105, 0.14); color: #059669;"><i class="fas fa-pen-nib mr-1"></i>Pen of the Fest</span>`;
+                } else if (activeFilterLow !== 'all') {
                     const badgeClass = isJuniorLike ? 'badge-teal' : (isSeniorLike ? 'badge-violet' : 'badge-amber');
-                    champBadge = `<span class="badge ${badgeClass} font-700 fs-10 ml-1"><i class="fas fa-crown mr-1"></i>${escapeHtml(window.gCurrentIndivFilter.replace(/\s+Zone$/i, ''))} Champion</span>`;
+                    champBadge = `<span class="badge ${badgeClass} font-700 fs-10 ml-1"><i class="fas fa-crown mr-1"></i>${escapeHtml(activeFilter.replace(/\s+Zone$/i, ''))} Champion</span>`;
                 } else {
                     champBadge = `<span class="badge badge-amber font-700 fs-10 ml-1"><i class="fas fa-crown mr-1"></i>Champion</span>`;
                 }
             }
+
+            const displayPts = activeFilterLow === 'stage'
+                ? (s.stagePoints || 0)
+                : (activeFilterLow === 'nonstage' ? (s.nonStagePoints || 0) : (s.total || 0));
 
             indivHtml += `
                 <tr class="clickable-row" onclick="openMemberDetailModal('${s.mem.id}')" title="Click to view member record">
@@ -15254,7 +15501,7 @@ function renderLeaderboards() {
                     </td>
                     <td>${secBadge}</td>
                     <td>${escapeHtml(s.teamName)}</td>
-                    <td style="text-align:right; font-weight:bold; color:var(--accent); font-family:var(--font-mono); font-size:13.5px;">${RulesEngine.formatPointNumber(s.total)}</td>
+                    <td style="text-align:right; font-weight:bold; color:var(--accent); font-family:var(--font-mono); font-size:13.5px;">${RulesEngine.formatPointNumber(displayPts)}</td>
                 </tr>
             `;
         });
@@ -16463,7 +16710,9 @@ function openMemberDetailModal(memberId) {
 
             if (isPublished && typeof RulesEngine !== 'undefined') {
                 const res = RulesEngine.rankProgramCandidates(prog, gRegistrations, gMembers, gScores, gTeams);
-                const cand = res.ranked.find(c => c.reg && c.reg.id === reg.id);
+                const cand = res.ranked.find(c =>
+                    c.reg && (c.reg.id === reg.id || (c.reg._siblingRegs && c.reg._siblingRegs.some(sr => sr.id === reg.id)))
+                );
 
                 if (cand && !cand.isAbsent) {
                     scoreDisplay = `<span style="font-family:var(--font-mono); font-weight:700; font-size:13px; color:var(--text-0);">${cand.exactDisplay}</span>`;
@@ -16488,7 +16737,7 @@ function openMemberDetailModal(memberId) {
                         rankBadge = `<span class="podium-pill podium-pill--other">#${cand.rank}</span>`;
                     }
 
-                    if (cand.rank <= 3 && cand.championshipPoints > 0) {
+                    if (cand.championshipPoints > 0) {
                         if (isIndivEligible) {
                             ptsDisplay = `<span style="font-family:var(--font-mono); font-weight:800; color:var(--blue); font-size:13px;">${cand.formattedPoints} pts</span>`;
                             totalPoints += cand.championshipPoints;
@@ -16636,8 +16885,9 @@ function openTeamDetailModal(teamId) {
 
     publishedProgs.forEach(prog => {
         const res = RulesEngine.rankProgramCandidates(prog, gRegistrations, gMembers, gScores, gTeams);
-        // Find team members in top 3
-        const top3ForTeam = res.top3.filter(c => c.tm && c.tm.id === teamId);
+        // Find team entries contributing points (respect all_graded vs top_3)
+        const teamPool = (res.pointsScope === 'all_graded') ? (res.scored || []) : (res.top3 || []);
+        const top3ForTeam = teamPool.filter(c => c.tm && c.tm.id === teamId && c.championshipPoints > 0);
         top3ForTeam.forEach(cand => {
             contributingEvents.push({
                 prog,
@@ -21703,4 +21953,31 @@ window.clearVkeyInput = function() {
     activeVkeyInput.dispatchEvent(new Event('change', { bubbles: true }));
     const preview = document.getElementById('vkeyPreviewText');
     if (preview) preview.innerText = '(empty)';
+};
+
+
+window.handleDeleteTeam = async function(teamId, teamName) {
+    const team = (gTeams || []).find(t => t.id === teamId);
+    const memberCount = (gMembers || []).filter(m => m.team_id === teamId).length;
+    if (memberCount > 0) {
+        return showToast(`Cannot delete '${teamName || 'team'}': it still has ${memberCount} members. Remove or reassign members first.`, 'error');
+    }
+    if (!confirm(`Are you sure you want to delete team '${teamName || 'this team'}'? This cannot be undone.`)) {
+        return;
+    }
+    try {
+        await FestDB.deleteTeam(teamId);
+        showToast(`Team '${teamName || 'team'}' deleted successfully!`, 'success');
+        await refreshAllData();
+    } catch (err) {
+        showToast("Error deleting team: " + (err.message || err), 'error');
+    }
+};
+
+window.handleDeleteTeamFromModal = async function() {
+    const teamId = document.getElementById('editTeamId')?.value;
+    const name = document.getElementById('editTeamName')?.value || 'this team';
+    if (!teamId) return;
+    closeModal('editTeamModal');
+    await window.handleDeleteTeam(teamId, name);
 };

@@ -353,6 +353,27 @@ function isProgramRequiresLot(prog) {
 }
 window.isProgramRequiresLot = isProgramRequiresLot;
 
+function getProgramMaxSquads(prog) {
+    if (!prog) return 1;
+    if (typeof RulesEngine !== 'undefined' && typeof RulesEngine.getProgramMaxSquads === 'function') {
+        return RulesEngine.getProgramMaxSquads(prog);
+    }
+    if (prog.max_squads && parseInt(prog.max_squads, 10) > 1) {
+        return parseInt(prog.max_squads, 10);
+    }
+    const ruleMatch = (prog.special_rules || '').match(/\[squads:(\d+)\]/i);
+    if (ruleMatch) return parseInt(ruleMatch[1], 10);
+    const descMatch = (prog.description || '').match(/\[squads:(\d+)\]/i);
+    if (descMatch) return parseInt(descMatch[1], 10);
+    try {
+        const map = JSON.parse(localStorage.getItem('FEST_MAX_SQUADS_MAP') || '{}');
+        if (map[prog.id]) return parseInt(map[prog.id], 10);
+        if (prog.code && map[prog.code]) return parseInt(map[prog.code], 10);
+    } catch (_) {}
+    return 1;
+}
+window.getProgramMaxSquads = getProgramMaxSquads;
+
 let blindModeType = localStorage.getItem('FEST_BLIND_JUDGING_TYPE') || 'full';
 
 function getEffectiveBlindMode(prog = null) {
@@ -508,6 +529,13 @@ async function initJudgeApp() {
     if (judgeAppInitialized) return;
     judgeAppInitialized = true;
 
+    // Periodic HTTP clock calibration (avoids local device drift during long sessions)
+    setInterval(() => {
+        if (typeof TimerEngine !== 'undefined' && typeof TimerEngine.syncServerClock === 'function') {
+            TimerEngine.syncServerClock();
+        }
+    }, 60000);
+
     // Initialize debounced loader for high-frequency realtime events
     const debouncedLoadJudgeData = (typeof FestDB !== 'undefined' && typeof FestDB.createDebouncedAsync === 'function')
         ? FestDB.createDebouncedAsync((refreshDropdown) => loadJudgeData(refreshDropdown), 300, 1000)
@@ -531,8 +559,9 @@ async function initJudgeApp() {
     });
 
     // Auto-refresh fallback polling every 25 seconds if active
+    const isEditingInlineCrit = () => !!(document.activeElement && document.activeElement.classList && document.activeElement.classList.contains('inline-crit-input'));
     setInterval(() => {
-        if (document.visibilityState === 'visible' && !isCriteriaModalOpen()) {
+        if (document.visibilityState === 'visible' && !isCriteriaModalOpen() && !isEditingInlineCrit()) {
             if (currentProgram && !isTimerRunning()) {
                 loadJudgeData(false);
             }
@@ -767,7 +796,7 @@ function isStageTimerRunning() {
     if (!currentProgram || !currentProgram.timer_state) return false;
     if (typeof TimerEngine === 'undefined') return false;
     try {
-        const st = TimerEngine.calculateState(currentProgram.timer_state);
+        const st = TimerEngine.calculateState(currentProgram.timer_state, undefined, currentProgram);
         return !!(st && st.running && !st.paused);
     } catch (_) {
         return false;
@@ -1271,10 +1300,7 @@ function renderProgrammesDashboard() {
     jPrograms.forEach(p => {
         const cands = getGroupedProgramCandidates(p, true);
         totalAllActiveCand += cands.length;
-        const scored = cands.filter(r => {
-            const sObj = jScores.find(s => s.registration_id === r.id && s.judge_key === judgeKey);
-            return (sObj && sObj.score_val !== undefined && sObj.score_val !== null && sObj.score_val !== '');
-        });
+        const scored = cands.filter(r => !!getCandidateScoreObj(r, p, judgeKey));
         totalAllScoredCand += scored.length;
     });
 
@@ -1358,10 +1384,7 @@ function renderProgrammesDashboard() {
         // Candidate counts (accurately grouped for group programmes)
         const isGroupProg = (typeof RulesEngine !== 'undefined' && RulesEngine.isGroup) ? RulesEngine.isGroup(prog) : false;
         const activeCandidates = getGroupedProgramCandidates(prog, true);
-        const scoredCandidates = activeCandidates.filter(r => {
-            const sObj = jScores.find(s => s.registration_id === r.id && s.judge_key === judgeKey);
-            return (sObj && sObj.score_val !== undefined && sObj.score_val !== null && sObj.score_val !== '');
-        });
+        const scoredCandidates = activeCandidates.filter(r => !!getCandidateScoreObj(r, prog, judgeKey));
 
         const totalActive = activeCandidates.length;
         const totalScored = scoredCandidates.length;
@@ -1590,10 +1613,7 @@ function renderProgramTabs() {
         const isActive = (currentProgram && currentProgram.id === prog.id);
         const isLive = !!prog.active_code;
         const activeCandidates = getGroupedProgramCandidates(prog, true);
-        const scoredCandidates = activeCandidates.filter(r => {
-            const sObj = jScores.find(s => s.registration_id === r.id && s.judge_key === judgeKey);
-            return (sObj && sObj.score_val !== undefined && sObj.score_val !== null && sObj.score_val !== '');
-        });
+        const scoredCandidates = activeCandidates.filter(r => !!getCandidateScoreObj(r, prog, judgeKey));
 
         const countText = `${scoredCandidates.length}/${activeCandidates.length}`;
         const activeClass = isActive ? 'active' : '';
@@ -1768,10 +1788,14 @@ function renderEventGuideView() {
     const progSec = currentProgram.section || 'General';
     const progVenue = currentProgram.venue || 'Main Stage';
 
-    const stdMin = Number(currentProgram.std_time_minutes) || (currentProgram.timer_state && Number(currentProgram.timer_state.std_min)) || 5;
-    const graceMin = currentProgram.grace_time_minutes !== undefined 
-        ? Number(currentProgram.grace_time_minutes) 
-        : ((currentProgram.timer_state && currentProgram.timer_state.grace_min !== undefined) ? Number(currentProgram.timer_state.grace_min) : 1);
+    const limits = (typeof TimerEngine !== 'undefined' && typeof TimerEngine.getLimits === 'function')
+        ? TimerEngine.getLimits(currentProgram.timer_state, currentProgram)
+        : {
+            stdMin: (currentProgram.std_time_minutes !== undefined && currentProgram.std_time_minutes !== null && currentProgram.std_time_minutes !== '') ? Number(currentProgram.std_time_minutes) : 5,
+            graceMin: (currentProgram.grace_time_minutes !== undefined && currentProgram.grace_time_minutes !== null && currentProgram.grace_time_minutes !== '') ? Number(currentProgram.grace_time_minutes) : 1
+        };
+    const stdMin = limits.stdMin;
+    const graceMin = limits.graceMin;
 
     if (titleEl) titleEl.innerHTML = `<i class="fas fa-book-open text-blue mr-1"></i> ${escapeHtml(progName)}`;
     if (venueBadge) venueBadge.innerText = (progVenue).toUpperCase();
@@ -1994,7 +2018,7 @@ function renderStandingsTabView() {
         const mem = reg._isGroupLot 
             ? { name: reg._teamName || reg._combinedNames, chest_number: reg._combinedChestNos, team_name: reg._teamName } 
             : (jMembers.find(m => m.id === reg.member_id) || {});
-        const scoreObj = jScores.find(s => s.registration_id === reg.id && s.judge_key === judgeKey);
+        const scoreObj = getCandidateScoreObj(reg, currentProgram, judgeKey);
         if (scoreObj && scoreObj.score_val !== undefined && scoreObj.score_val !== null && scoreObj.score_val !== '') {
             myScored.push({
                 reg,
@@ -2779,14 +2803,107 @@ function handleSearchCandidate(query) {
     renderScoringTable();
 }
 
-function getCandidateEvaluationStatus(regId) {
-    const myScoreObj = jScores.find(s => s.registration_id === regId && s.judge_key === judgeKey);
-    return (myScoreObj && myScoreObj.score_val !== undefined && myScoreObj.score_val !== null && myScoreObj.score_val !== '');
+function getCandidateScoreObj(candOrReg, prog = currentProgram, key = judgeKey) {
+    if (!candOrReg) return null;
+    const siblingRegs = (candOrReg._siblingRegs && candOrReg._siblingRegs.length > 0)
+        ? candOrReg._siblingRegs
+        : null;
+    if (siblingRegs) {
+        for (const sr of siblingRegs) {
+            const hit = jScores.find(s => s.registration_id === sr.id && s.judge_key === key);
+            if (hit && hit.score_val !== undefined && hit.score_val !== null && hit.score_val !== '') {
+                return hit;
+            }
+        }
+        return null;
+    }
+    const id = typeof candOrReg === 'string' ? candOrReg : candOrReg.id;
+    const hit = jScores.find(s => s.registration_id === id && s.judge_key === key);
+    return (hit && hit.score_val !== undefined && hit.score_val !== null && hit.score_val !== '') ? hit : null;
+}
+
+function getCandidateEvaluationStatus(regOrId) {
+    if (typeof regOrId === 'string') {
+        const grouped = currentProgram ? getGroupedProgramCandidates(currentProgram, false) : [];
+        const found = grouped.find(c => c.id === regOrId || (c._siblingRegs && c._siblingRegs.some(sr => sr.id === regOrId)));
+        if (found) return !!getCandidateScoreObj(found, currentProgram, judgeKey);
+    }
+    return !!getCandidateScoreObj(regOrId, currentProgram, judgeKey);
+}
+
+/**
+ * Resolve the grouped candidate object and exact squad sibling registrations
+ * for a registration ID so multi-squad entries never leak marks across sibling squads.
+ */
+function resolveJudgeCandidateAndSiblings(prog, regId) {
+    if (!prog || !regId) return null;
+    const isGroupProg = (typeof RulesEngine !== 'undefined' && RulesEngine.isGroup) ? RulesEngine.isGroup(prog) : false;
+    const groupedList = getGroupedProgramCandidates(prog, false);
+    const groupedCand = groupedList.find(c => c.id === regId || (c._siblingRegs && c._siblingRegs.some(sr => sr.id === regId)));
+    const rawReg = jRegistrations.find(r => r.id === regId);
+    const targetReg = groupedCand || rawReg;
+    if (!targetReg) return null;
+
+    let targetRegs = [targetReg];
+    if (isGroupProg && groupedCand && groupedCand._siblingRegs && groupedCand._siblingRegs.length > 0) {
+        targetRegs = groupedCand._siblingRegs;
+    } else if (isGroupProg && targetReg.lot_code && targetReg.lot_code.trim()) {
+        const lotNorm = targetReg.lot_code.trim().toUpperCase();
+        const siblings = jRegistrations.filter(r => r.program_id === prog.id && (r.lot_code || '').trim().toUpperCase() === lotNorm);
+        if (siblings.length > 0) targetRegs = siblings;
+    } else if (isGroupProg) {
+        const maxSquads = getProgramMaxSquads(prog);
+        const squadsMap = (() => {
+            try { return JSON.parse(localStorage.getItem('FEST_SQUADS_MAP') || '{}'); } catch (e) { return {}; }
+        })();
+        const mem = (jMembers || []).find(m => String(m.id) === String(targetReg.member_id));
+        if (mem && mem.team_id) {
+            const targetSq = String(targetReg.squad_code || targetReg._squadCode || squadsMap[targetReg.id] || squadsMap[`${targetReg.program_id}_${targetReg.member_id}`] || '1');
+            const teamMemIds = new Set(jMembers.filter(m => String(m.team_id) === String(mem.team_id)).map(m => String(m.id)));
+            const siblings = jRegistrations.filter(r => {
+                if (r.program_id !== prog.id || !teamMemIds.has(String(r.member_id))) return false;
+                if (maxSquads <= 1) return true;
+                const rSq = String(r.squad_code || r._squadCode || squadsMap[r.id] || squadsMap[`${r.program_id}_${r.member_id}`] || '1');
+                return rSq === targetSq;
+            });
+            if (siblings.length > 0) targetRegs = siblings;
+        }
+    }
+
+    const candMem = jMembers.find(m => m.id === targetReg.member_id);
+    const isGrp = isGroupProg || !!targetReg._isGroupLot;
+    return { targetReg, targetRegs, isGrp, candMem };
+}
+
+function formatJudgeSavedCandidateLabel(prog, targetReg, candMem, isGrp) {
+    const effectiveMode = getEffectiveBlindMode(prog);
+    const progReqLot = isProgramRequiresLot(prog);
+    if (effectiveMode === 'full') {
+        return `Lot ${targetReg.lot_code || '—'}`;
+    }
+    if (effectiveMode === 'chest_only') {
+        const chestDisplay = isGrp ? (targetReg._combinedChestNos || (candMem ? candMem.chest_number : '—')) : (candMem ? candMem.chest_number : '—');
+        return progReqLot && targetReg.lot_code
+            ? `Lot ${targetReg.lot_code} (Chest #${chestDisplay || '—'})`
+            : `Chest #${chestDisplay || '—'}`;
+    }
+    const nameDisplay = isGrp
+        ? (targetReg._teamName || 'Group Team')
+        : (candMem && candMem.name ? candMem.name : `Lot ${targetReg.lot_code || '—'}`);
+    if (effectiveMode === 'name_only') {
+        return nameDisplay;
+    }
+    return progReqLot && targetReg.lot_code
+        ? `Lot ${targetReg.lot_code} (${nameDisplay})`
+        : (isGrp ? nameDisplay : (candMem && candMem.chest_number ? `Chest #${candMem.chest_number} (${nameDisplay})` : nameDisplay));
 }
 
 function getGroupedProgramCandidates(prog = currentProgram, filterConfirmedOnly = true) {
     if (!prog) return [];
     const isGroupProg = (typeof RulesEngine !== 'undefined' && RulesEngine.isGroup) ? RulesEngine.isGroup(prog) : false;
+    const squadsMap = (() => {
+        try { return JSON.parse(localStorage.getItem('FEST_SQUADS_MAP') || '{}'); } catch (e) { return {}; }
+    })();
 
     let baseRegs = jRegistrations.filter(r => {
         if (r.program_id !== prog.id) return false;
@@ -2808,7 +2925,7 @@ function getGroupedProgramCandidates(prog = currentProgram, filterConfirmedOnly 
     const teamMap = new Map();
     baseRegs.forEach(r => {
         const mem = (jMembers || []).find(m => String(m.id) === String(r.member_id)) || {};
-        const squadCode = String(r.squad_code || '1');
+        const squadCode = String(r.squad_code || r._squadCode || squadsMap[r.id] || squadsMap[`${r.program_id}_${r.member_id}`] || '1');
         let groupKey = '';
         if (r.lot_code && r.lot_code.trim()) {
             groupKey = `lot_${r.lot_code.trim().toUpperCase()}`;
@@ -2830,18 +2947,17 @@ function getGroupedProgramCandidates(prog = currentProgram, filterConfirmedOnly 
         const siblingMems = teamRegs.map(r => (jMembers || []).find(m => String(m.id) === String(r.member_id)) || {});
         const firstMem = siblingMems[0] || {};
         const teamObj = (jTeams || []).find(t => String(t.id) === String(firstMem.team_id)) || {};
-        const squadCode = String(repReg.squad_code || '1');
+        const squadCode = String(repReg.squad_code || repReg._squadCode || squadsMap[repReg.id] || squadsMap[`${repReg.program_id}_${repReg.member_id}`] || '1');
 
         grpItem.squad_code = squadCode;
+        grpItem._squadCode = squadCode;
         grpItem._isGroupLot = true;
         grpItem._siblingRegs = teamRegs;
         grpItem._siblingMems = siblingMems;
         grpItem._combinedChestNos = siblingMems.map(m => m.chest_number).filter(Boolean).join(', ');
         grpItem._combinedNames = siblingMems.map(m => m.name).filter(Boolean).join(', ');
 
-        const maxSquads = (typeof RulesEngine !== 'undefined' && RulesEngine.getProgramMaxSquads) 
-            ? RulesEngine.getProgramMaxSquads(prog) 
-            : (prog.max_squads || 1);
+        const maxSquads = getProgramMaxSquads(prog);
         const baseTeamName = teamObj.name || firstMem.team_name || 'Group Team';
         if (maxSquads > 1 || squadCode !== '1') {
             grpItem._teamName = `${baseTeamName} (Squad ${squadCode})`;
@@ -2888,7 +3004,7 @@ function updateEvaluationProgressCounters() {
     const isProgFinalizedOrDone = !!(isProgramFinalizedForJudge(currentProgram.id, judgeKey) || currentProgram.status === 'completed' || currentProgram.status === 'finished' || currentProgram.status === 'published' || currentProgram.locked);
 
     activeCandidates.forEach(r => {
-        if (getCandidateEvaluationStatus(r.id)) scoredCount++;
+        if (getCandidateEvaluationStatus(r)) scoredCount++;
         if (!isProgFinalizedOrDone && currentProgram.active_code && currentProgram.active_code === r.lot_code) onStageCount++;
     });
 
@@ -2942,7 +3058,7 @@ function renderScoringTable() {
     const isProgDoneForTable = !!(isProgramFinalizedForJudge(currentProgram.id, judgeKey) || currentProgram.status === 'completed' || currentProgram.status === 'finished' || currentProgram.status === 'published' || currentProgram.locked);
     const filteredCandidates = allCandidates.filter(reg => {
         const isCancelled = (reg.status === 'cancelled');
-        const isScored = getCandidateEvaluationStatus(reg.id);
+        const isScored = getCandidateEvaluationStatus(reg);
         const isOnStage = (!isProgDoneForTable && !isCancelled && currentProgram.active_code && currentProgram.active_code === reg.lot_code);
 
         // Filter tab match
@@ -2994,7 +3110,7 @@ function renderScoringTable() {
     candidatesToRender.forEach(reg => {
         const mem = jMembers.find(m => m.id === reg.member_id) || {};
         const isCancelled = (reg.status === 'cancelled');
-        const myScoreObj = jScores.find(s => s.registration_id === reg.id && s.judge_key === judgeKey);
+        const myScoreObj = getCandidateScoreObj(reg, currentProgram, judgeKey);
         const myScore = (myScoreObj && myScoreObj.score_val !== undefined && myScoreObj.score_val !== null) ? myScoreObj.score_val : '';
         const cScores = (myScoreObj && myScoreObj.criteria_scores) || {};
         const remarks = cScores._remarks || '';
@@ -3532,8 +3648,9 @@ async function handleSaveCandidateCriteria(regId, activeInputEl, isSilent = fals
         return;
     }
 
-    const targetReg = jRegistrations.find(r => r.id === regId);
-    if (!targetReg) return;
+    const resolved = resolveJudgeCandidateAndSiblings(currentProgram, regId);
+    if (!resolved) return;
+    const { targetReg, targetRegs, isGrp, candMem } = resolved;
     if (targetReg.status === 'cancelled') {
         if (!isSilent) showToast("Candidate is marked absent/cancelled.", "error");
         return;
@@ -3542,7 +3659,7 @@ async function handleSaveCandidateCriteria(regId, activeInputEl, isSilent = fals
     const activeScale = getActiveScale();
     const criteriaList = getProgramCriteriaList(currentProgram);
     const criteriaScores = {};
-    const existingScoreObj = jScores.find(s => s.registration_id === regId && s.judge_key === judgeKey);
+    const existingScoreObj = getCandidateScoreObj(targetReg, currentProgram, judgeKey);
     if (existingScoreObj && existingScoreObj.criteria_scores && existingScoreObj.criteria_scores._remarks) {
         criteriaScores._remarks = existingScoreObj.criteria_scores._remarks;
     }
@@ -3604,22 +3721,6 @@ async function handleSaveCandidateCriteria(regId, activeInputEl, isSilent = fals
     const judgeName = getOfficialJudgeName();
 
     try {
-        const isGroupProg = (typeof RulesEngine !== 'undefined' && RulesEngine.isGroup) ? RulesEngine.isGroup(currentProgram) : false;
-        let targetRegs = [targetReg];
-        if (isGroupProg && targetReg.lot_code && targetReg.lot_code.trim()) {
-            const siblings = jRegistrations.filter(r => r.program_id === currentProgram.id && (r.lot_code || '').trim().toUpperCase() === targetReg.lot_code.trim().toUpperCase());
-            if (siblings.length > 0) targetRegs = siblings;
-        } else if (isGroupProg && targetReg._siblingRegs && targetReg._siblingRegs.length > 0) {
-            targetRegs = targetReg._siblingRegs;
-        } else if (isGroupProg) {
-            const mem = (jMembers || []).find(m => String(m.id) === String(targetReg.member_id));
-            if (mem && mem.team_id) {
-                const teamMemIds = new Set(jMembers.filter(m => String(m.team_id) === String(mem.team_id)).map(m => String(m.id)));
-                const siblings = jRegistrations.filter(r => r.program_id === currentProgram.id && teamMemIds.has(String(r.member_id)));
-                if (siblings.length > 0) targetRegs = siblings;
-            }
-        }
-
         for (const rItem of targetRegs) {
             await FestDB.saveScore(currentProgram.id, rItem.id, judgeKey, finalScore, judgeName, criteriaScores);
 
@@ -3663,22 +3764,7 @@ async function handleSaveCandidateCriteria(regId, activeInputEl, isSilent = fals
         updateEvaluationProgressCounters();
 
         if (!isSilent) {
-            const candMem = jMembers.find(m => m.id === targetReg.member_id);
-            const effectiveMode = getEffectiveBlindMode(currentProgram);
-            let candIdText = '';
-            if (effectiveMode === 'full') {
-                candIdText = `Lot ${targetReg.lot_code || '—'}`;
-            } else if (effectiveMode === 'chest_only') {
-                candIdText = isProgramRequiresLot(currentProgram) && targetReg.lot_code
-                    ? `Lot ${targetReg.lot_code} (Chest #${candMem ? (candMem.chest_number || '—') : '—'})`
-                    : `Chest #${candMem ? (candMem.chest_number || '—') : '—'}`;
-            } else if (effectiveMode === 'name_only') {
-                candIdText = candMem && candMem.name ? candMem.name : `Lot ${targetReg.lot_code || '—'}`;
-            } else {
-                candIdText = isProgramRequiresLot(currentProgram) 
-                    ? `Lot ${targetReg.lot_code || '—'}` 
-                    : `Chest #${candMem ? (candMem.chest_number || '—') : '—'}`;
-            }
+            const candIdText = formatJudgeSavedCandidateLabel(currentProgram, targetReg, candMem, isGrp);
             showToast(`Saved ${candIdText}! Total: ${finalScore}/${activeScale}`, 'success');
         }
     } catch (err) {
@@ -3765,7 +3851,7 @@ window.openCriteriaModal = function(regId) {
 
     currentModalRegId = reg.id;
     const mem = jMembers.find(m => m.id === reg.member_id) || {};
-    const myScoreObj = jScores.find(s => s.registration_id === reg.id && s.judge_key === judgeKey);
+    const myScoreObj = getCandidateScoreObj(reg, currentProgram, judgeKey);
     const existingCriteria = (myScoreObj && myScoreObj.criteria_scores) || {};
     const existingRemarks = existingCriteria._remarks || '';
 
@@ -4010,8 +4096,10 @@ window.handleSaveCriteriaScore = async function(e, advanceNext = false) {
     const regId = document.getElementById('modalCurrentRegId').value;
     if (!regId) return;
 
-    const targetReg = jRegistrations.find(r => r.id === regId);
-    if (targetReg && targetReg.status === 'cancelled') {
+    const resolved = resolveJudgeCandidateAndSiblings(currentProgram, regId);
+    if (!resolved) return;
+    const { targetReg, targetRegs, isGrp, candMem } = resolved;
+    if (targetReg.status === 'cancelled') {
         closeCriteriaModal();
         return showToast("Cannot save score: Candidate has been cancelled by Admin.", "error");
     }
@@ -4049,45 +4137,10 @@ window.handleSaveCriteriaScore = async function(e, advanceNext = false) {
     if (nextBtn) nextBtn.disabled = true;
 
     try {
-        const isGroupProg = (typeof RulesEngine !== 'undefined' && RulesEngine.isGroup) ? RulesEngine.isGroup(currentProgram) : false;
-        let targetRegs = [targetReg];
-        if (isGroupProg && targetReg.lot_code && targetReg.lot_code.trim()) {
-            const siblings = jRegistrations.filter(r => r.program_id === currentProgram.id && (r.lot_code || '').trim().toUpperCase() === targetReg.lot_code.trim().toUpperCase());
-            if (siblings.length > 0) targetRegs = siblings;
-        } else if (isGroupProg && targetReg._siblingRegs && targetReg._siblingRegs.length > 0) {
-            targetRegs = targetReg._siblingRegs;
-        } else if (isGroupProg) {
-            const mem = (jMembers || []).find(m => String(m.id) === String(targetReg.member_id));
-            if (mem && mem.team_id) {
-                const teamMemIds = new Set(jMembers.filter(m => String(m.team_id) === String(mem.team_id)).map(m => String(m.id)));
-                const siblings = jRegistrations.filter(r => r.program_id === currentProgram.id && teamMemIds.has(String(r.member_id)));
-                if (siblings.length > 0) targetRegs = siblings;
-            }
-        }
-
         for (const rItem of targetRegs) {
             await FestDB.saveScore(currentProgram.id, rItem.id, judgeKey, total, judgeName, criteriaScores);
         }
-        const candMem = jMembers.find(m => m.id === targetReg.member_id);
-        const effectiveMode = getEffectiveBlindMode(currentProgram);
-        const isGrp = isGroupProg || !!targetReg._isGroupLot;
-        let candIdText = '';
-        if (effectiveMode === 'full') {
-            candIdText = `Lot ${targetReg.lot_code || '—'}`;
-        } else if (effectiveMode === 'chest_only') {
-            const chestDisplay = isGrp ? (targetReg._combinedChestNos || (candMem ? candMem.chest_number : '—')) : (candMem ? candMem.chest_number : '—');
-            candIdText = isProgramRequiresLot(currentProgram) && targetReg.lot_code
-                ? `Lot ${targetReg.lot_code} (Chest #${chestDisplay})`
-                : `Chest #${chestDisplay}`;
-        } else if (effectiveMode === 'name_only') {
-            const nameDisplay = isGrp ? (targetReg._teamName || 'Group Team') : (candMem && candMem.name ? candMem.name : `Lot ${targetReg.lot_code || '—'}`);
-            candIdText = nameDisplay;
-        } else {
-            const nameDisplay = isGrp ? (targetReg._teamName || 'Group Team') : (candMem && candMem.name ? candMem.name : `Lot ${targetReg.lot_code || '—'}`);
-            candIdText = isProgramRequiresLot(currentProgram) && targetReg.lot_code
-                ? `Lot ${targetReg.lot_code} (${nameDisplay})` 
-                : nameDisplay;
-        }
+        const candIdText = formatJudgeSavedCandidateLabel(currentProgram, targetReg, candMem, isGrp);
         showToast(`Saved ${candIdText}! Score: ${total}/${activeScale}`, 'success');
         
         // Refresh local cache silently
@@ -4242,10 +4295,10 @@ const JudgeAnalogTimer = {
         }
 
         if (progressArc) {
-            const stdMin = timerState.std_min || timerState.stdMin || (currentProgram ? (currentProgram.std_time_minutes || 5) : 5);
-            const graceMin = timerState.grace_min !== undefined ? timerState.grace_min : (currentProgram ? (currentProgram.grace_time_minutes !== undefined ? currentProgram.grace_time_minutes : 1) : 1);
-            const totalAllowed = (stdMin + graceMin) * 60;
-            const progressFraction = Math.min(1, Math.max(0, elapsedExact / Math.max(1, totalAllowed)));
+            const limits = (typeof TimerEngine !== 'undefined' && typeof TimerEngine.getLimits === 'function')
+                ? TimerEngine.getLimits(timerState, currentProgram)
+                : { totalAllowed: 360 };
+            const progressFraction = Math.min(1, Math.max(0, elapsedExact / Math.max(1, limits.totalAllowed)));
             const dashOffset = (this.circumference * (1 - progressFraction)).toFixed(2);
             progressArc.style.strokeDashoffset = dashOffset;
         }
@@ -4282,8 +4335,12 @@ const JudgeAnalogTimer = {
             elapsedEl.textContent = '00:00';
         }
         if (remainingEl && currentProgram) {
-            const m = (currentProgram.std_time_minutes || 5).toString().padStart(2, '0');
-            remainingEl.textContent = `${m}:00`;
+            const limits = (typeof TimerEngine !== 'undefined' && typeof TimerEngine.getLimits === 'function')
+                ? TimerEngine.getLimits(null, currentProgram)
+                : { totalAllowed: 360 };
+            remainingEl.textContent = (typeof TimerEngine !== 'undefined' && typeof TimerEngine.formatClock === 'function')
+                ? TimerEngine.formatClock(limits.totalAllowed)
+                : '05:00';
         }
     },
 
@@ -4302,8 +4359,11 @@ const JudgeAnalogTimer = {
         const phaseBadge = document.getElementById('judgeTimerPhaseBadge');
         const phaseText = document.getElementById('judgeTimerPhaseText');
 
-        const stdMin = currentProgram ? (currentProgram.std_time_minutes || 5) : 5;
-        const graceMin = currentProgram ? (currentProgram.grace_time_minutes !== undefined ? currentProgram.grace_time_minutes : 1) : 1;
+        const limits = (typeof TimerEngine !== 'undefined' && typeof TimerEngine.getLimits === 'function')
+            ? TimerEngine.getLimits(currentProgram ? currentProgram.timer_state : null, currentProgram)
+            : { stdMin: 5, graceMin: 1 };
+        const stdMin = timerCalc.stdMin !== undefined ? timerCalc.stdMin : limits.stdMin;
+        const graceMin = timerCalc.graceMin !== undefined ? timerCalc.graceMin : limits.graceMin;
 
         if (limitEl) {
             limitEl.textContent = `${stdMin}m + ${graceMin}m`;
@@ -4442,16 +4502,19 @@ function updateTimerDisplay() {
     if (!currentProgram) return;
 
     // Construct valid timerState (fallback to program duration if timer_state is null or idle)
+    const baseLimits = (typeof TimerEngine !== 'undefined' && typeof TimerEngine.getLimits === 'function')
+        ? TimerEngine.getLimits(currentProgram.timer_state, currentProgram)
+        : { stdMin: 5, graceMin: 1 };
     const timerState = currentProgram.timer_state || {
         status: 'idle',
         running: false,
         paused: false,
-        std_min: currentProgram.std_time_minutes || 5,
-        grace_min: currentProgram.grace_time_minutes !== undefined ? currentProgram.grace_time_minutes : 1,
+        std_min: baseLimits.stdMin,
+        grace_min: baseLimits.graceMin,
         active_code: currentProgram.active_code || null
     };
 
-    const timerCalc = TimerEngine.calculateState(timerState);
+    const timerCalc = TimerEngine.calculateState(timerState, undefined, currentProgram);
 
     const activeCandidates = (typeof jRegistrations !== 'undefined' && jRegistrations && currentProgram)
         ? jRegistrations.filter(r => r.program_id === currentProgram.id && r.status === 'confirmed')
@@ -4482,8 +4545,8 @@ function updateTimerDisplay() {
         venueBadge.innerHTML = `<i class="fas fa-map-marker-alt text-amber mr-1"></i> ${escapeHtml(stageName)}`;
     }
 
-    const stdMin = currentProgram.std_time_minutes || 5;
-    const graceMin = currentProgram.grace_time_minutes !== undefined ? currentProgram.grace_time_minutes : 1;
+    const stdMin = timerCalc.stdMin !== undefined ? timerCalc.stdMin : baseLimits.stdMin;
+    const graceMin = timerCalc.graceMin !== undefined ? timerCalc.graceMin : baseLimits.graceMin;
     const modeBadge = document.getElementById('lblTimerMode');
     if (modeBadge) {
         modeBadge.innerText = `${stdMin}+${graceMin} MIN`;
@@ -4556,8 +4619,12 @@ function updateTimerDisplay() {
                     ? RulesEngine.isGroup(currentProgram)
                     : (currentProgram.type && currentProgram.type.toLowerCase().includes('group'));
                 if (isGroup && activeReg) {
-                    const team = (typeof jTeams !== 'undefined' && jTeams) ? jTeams.find(t => t.id === activeReg.team_id) : null;
-                    candidateDisplayName = team ? team.name : (activeMem ? activeMem.name : '');
+                    const tid = (activeMem && activeMem.team_id) || activeReg.team_id;
+                    const team = (typeof jTeams !== 'undefined' && jTeams && tid) ? jTeams.find(t => String(t.id) === String(tid)) : null;
+                    const maxSq = typeof getProgramMaxSquads === 'function' ? getProgramMaxSquads(currentProgram) : 1;
+                    const sCode = activeReg.squad_code || activeReg._squadCode || '1';
+                    const sqSuffix = (maxSq > 1 && sCode) ? ` (Squad ${sCode})` : '';
+                    candidateDisplayName = team ? `${team.name}${sqSuffix}` : (activeMem ? activeMem.name : '');
                 } else if (activeMem && activeMem.name) {
                     candidateDisplayName = activeMem.name;
                 }
@@ -4852,12 +4919,15 @@ async function startStageTimer() {
         ? jRegistrations.find(r => r.program_id === currentProgram.id && r.lot_code === currentProgram.active_code)
         : null;
 
+    const startLimits = (typeof TimerEngine !== 'undefined' && typeof TimerEngine.getLimits === 'function')
+        ? TimerEngine.getLimits(null, currentProgram)
+        : { stdMin: 5, graceMin: 1 };
     const timerData = TimerEngine.createRunningState({
         program: currentProgram,
         activeRegId: activeReg ? activeReg.id : null,
         activeCode: currentProgram.active_code,
-        stdMin: currentProgram.std_time_minutes || 5,
-        graceMin: currentProgram.grace_time_minutes !== undefined ? currentProgram.grace_time_minutes : 1,
+        stdMin: startLimits.stdMin,
+        graceMin: startLimits.graceMin,
         controllerKey: judgeKey
     });
 
@@ -4957,7 +5027,7 @@ function openRankPreviewModal() {
 
     evaluable.forEach(reg => {
         const mem = jMembers.find(m => m.id === reg.member_id) || {};
-        const scoreObj = jScores.find(s => s.registration_id === reg.id && s.judge_key === judgeKey);
+        const scoreObj = getCandidateScoreObj(reg, currentProgram, judgeKey);
         if (scoreObj && scoreObj.score_val !== undefined && scoreObj.score_val !== null && scoreObj.score_val !== '') {
             myScored.push({
                 reg,
@@ -5286,7 +5356,7 @@ async function handleSendEvaluation() {
     const isGroupProg = (typeof RulesEngine !== 'undefined' && RulesEngine.isGroup) ? RulesEngine.isGroup(currentProgram) : false;
 
     // 2. Count evaluated candidates
-    const scoredCandidates = activeCandidates.filter(r => getCandidateEvaluationStatus(r.id));
+    const scoredCandidates = activeCandidates.filter(r => getCandidateEvaluationStatus(r));
     const totalActive = activeCandidates.length;
     const totalScored = scoredCandidates.length;
 

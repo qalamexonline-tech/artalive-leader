@@ -26,6 +26,11 @@ window.addEventListener('DOMContentLoaded', async () => {
 
     // Refresh every 3 seconds or on Realtime change
     setInterval(fetchActiveStageData, 3000);
+    setInterval(() => {
+        if (typeof TimerEngine !== 'undefined' && typeof TimerEngine.syncServerClock === 'function') {
+            TimerEngine.syncServerClock();
+        }
+    }, 60000);
     FestDB.subscribeToChanges('programs', fetchActiveStageData);
     if (typeof FestDB !== 'undefined' && typeof FestDB.subscribeToRealtime === 'function') {
         FestDB.subscribeToRealtime('STAGE_TIMER_UPDATE', (payload) => {
@@ -55,11 +60,6 @@ async function fetchActiveStageData() {
             p.timer_state.status === 'paused'
         ));
         activeProgram = runningProg || (matching.length > 0 ? matching[0] : null);
-
-        // Calibrate clock if server_time is distributed in active program state
-        if (activeProgram && activeProgram.timer_state && activeProgram.timer_state.server_time && typeof TimerEngine !== 'undefined') {
-            TimerEngine.calibrateWithServerTime(activeProgram.timer_state.server_time);
-        }
 
         // Update program title if active
         const progTitleEl = document.getElementById('display-program-name');
@@ -97,7 +97,7 @@ function renderClockLoop() {
             statusEl.className = "display-phase-label";
         }
     } else {
-        const state = TimerEngine.calculateState(activeProgram.timer_state);
+        const state = TimerEngine.calculateState(activeProgram.timer_state, undefined, activeProgram);
         if (lotEl) {
             if (state.activeCode && state.activeCode !== "WAITING") {
                 lotEl.innerText = `CANDIDATE ${state.activeCode}`;

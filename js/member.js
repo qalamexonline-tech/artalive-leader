@@ -2921,9 +2921,20 @@ function activateMemberPwa() {
         document.head.appendChild(manifestLink);
     }
 
-    // B. Register Member Service Worker for offline capability
+    // B. Register Member Service Worker for offline capability + auto-refresh stale workers
     if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
-        navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(() => {});
+        if (!window.__memberSwReloadBound) {
+            window.__memberSwReloadBound = true;
+            let _memberSwReloading = false;
+            navigator.serviceWorker.addEventListener('controllerchange', () => {
+                if (_memberSwReloading) return;
+                _memberSwReloading = true;
+                window.location.reload();
+            });
+        }
+        navigator.serviceWorker.register('./sw.js', { scope: './' }).then((reg) => {
+            if (reg && typeof reg.update === 'function') reg.update().catch(() => {});
+        }).catch(() => {});
     }
 
     // C. Reveal install controls

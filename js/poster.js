@@ -802,7 +802,7 @@
             const rankNum = (typeof cand.rank === 'number') ? cand.rank : (idx + 1);
             const memName = (cand.mem && cand.mem.name) ? cand.mem.name : 'Candidate';
             const chestNo = (cand.mem && cand.mem.chest_number) ? cand.mem.chest_number : '-';
-            const teamName = (cand.tm && cand.tm.name) ? cand.tm.name : (cand.reg && cand.reg._teamName ? cand.reg._teamName : 'Team');
+            const teamName = (cand.reg && cand.reg._teamName) ? cand.reg._teamName : ((cand.tm && cand.tm.name) ? cand.tm.name : 'Team');
             const teamCode = (cand.tm && cand.tm.code) ? cand.tm.code : '';
 
             let gradeLetter = 'A';

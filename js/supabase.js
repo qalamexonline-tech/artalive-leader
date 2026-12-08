@@ -469,9 +469,19 @@ function buildComprehensiveScenarioDataset() {
     };
 }
 
+let _memoryMockDb = null;
+
+function _safeReadMockRaw(key) {
+    try {
+        return (typeof localStorage !== 'undefined') ? localStorage.getItem(key) : null;
+    } catch (_) {
+        return null;
+    }
+}
+
 function getMockDb() {
     if (typeof FEST_CONFIG !== 'undefined' && FEST_CONFIG.SECTION_CODE === 'MADRASA') {
-        const rawM = (typeof localStorage !== 'undefined') ? localStorage.getItem(MOCK_STORAGE_KEY) : null;
+        const rawM = _safeReadMockRaw(MOCK_STORAGE_KEY);
         if (rawM) {
             try {
                 const db = JSON.parse(rawM);
@@ -484,15 +494,17 @@ function getMockDb() {
                     { id: 'rule-junior', section: 'Junior', max_stage_items: 2, max_non_stage_items: 3, max_group_items: 4 },
                     { id: 'rule-senior', section: 'Senior', max_stage_items: 3, max_non_stage_items: 4, max_group_items: 4 }
                 ];
+                _memoryMockDb = db;
                 return db;
             } catch (_) {}
         }
+        if (_memoryMockDb) return _memoryMockDb;
         const initM = buildMadrasaStarterDataset();
         saveMockDb(initM);
         return initM;
     }
 
-    const raw = (typeof localStorage !== 'undefined') ? localStorage.getItem(MOCK_STORAGE_KEY) : null;
+    const raw = _safeReadMockRaw(MOCK_STORAGE_KEY);
     if (raw) {
         try { 
             const db = JSON.parse(raw);
@@ -507,13 +519,15 @@ function getMockDb() {
             if (Array.isArray(db.programs) && db.programs.length < 5 && (!SECTION_SUFFIX || SECTION_SUFFIX === '')) {
                 const dataset = buildComprehensiveScenarioDataset();
                 saveMockDb(dataset);
-                try {
-                    localStorage.setItem('FEST_PUBLISHED_PROGRAMS', JSON.stringify(['prog-1']));
-                    localStorage.setItem('FEST_SENT_TO_ANNOUNCE', JSON.stringify(['prog-1', 'prog-2', 'prog-5', 'prog-6', 'prog-7']));
-                    localStorage.setItem('FEST_TIE_RESOLUTIONS_MAP', JSON.stringify({
-                        'prog-5': { resolved: true, mode: 'joint', details: 'Joint 1st Place awarded' }
-                    }));
-                } catch (_) {}
+                if (!isLiveSupabase) {
+                    try {
+                        localStorage.setItem('FEST_PUBLISHED_PROGRAMS', JSON.stringify(['prog-1']));
+                        localStorage.setItem('FEST_SENT_TO_ANNOUNCE', JSON.stringify(['prog-1', 'prog-2', 'prog-5', 'prog-6', 'prog-7']));
+                        localStorage.setItem('FEST_TIE_RESOLUTIONS_MAP', JSON.stringify({
+                            'prog-5': { resolved: true, mode: 'joint', details: 'Joint 1st Place awarded' }
+                        }));
+                    } catch (_) {}
+                }
                 return dataset;
             }
 
@@ -536,24 +550,33 @@ function getMockDb() {
                 }
             }
 
+            _memoryMockDb = db;
             return db;
         } catch (e) { /* ignore */ }
     }
+    if (_memoryMockDb) return _memoryMockDb;
     // Default initial seed
     const initial = buildComprehensiveScenarioDataset();
     saveMockDb(initial);
-    try {
-        localStorage.setItem('FEST_PUBLISHED_PROGRAMS', JSON.stringify(['prog-1']));
-        localStorage.setItem('FEST_SENT_TO_ANNOUNCE', JSON.stringify(['prog-1', 'prog-2', 'prog-5', 'prog-6', 'prog-7']));
-        localStorage.setItem('FEST_TIE_RESOLUTIONS_MAP', JSON.stringify({
-            'prog-5': { resolved: true, mode: 'joint', details: 'Joint 1st Place awarded' }
-        }));
-    } catch (_) {}
+    if (!isLiveSupabase) {
+        try {
+            localStorage.setItem('FEST_PUBLISHED_PROGRAMS', JSON.stringify(['prog-1']));
+            localStorage.setItem('FEST_SENT_TO_ANNOUNCE', JSON.stringify(['prog-1', 'prog-2', 'prog-5', 'prog-6', 'prog-7']));
+            localStorage.setItem('FEST_TIE_RESOLUTIONS_MAP', JSON.stringify({
+                'prog-5': { resolved: true, mode: 'joint', details: 'Joint 1st Place awarded' }
+            }));
+        } catch (_) {}
+    }
     return initial;
 }
 
 function saveMockDb(db) {
-    localStorage.setItem(MOCK_STORAGE_KEY, JSON.stringify(db));
+    _memoryMockDb = db;
+    try {
+        if (typeof localStorage !== 'undefined') {
+            localStorage.setItem(MOCK_STORAGE_KEY, JSON.stringify(db));
+        }
+    } catch (_) { /* Restricted / sandboxed storage fallback */ }
 }
 
 function purgeDemoJudges() {
@@ -1804,11 +1827,13 @@ const FestDB = {
 
     async getPrograms() {
         let progs = [];
+        let fetchedFromCloud = false;
         if (supabaseClient) {
             try {
                 const { data, error } = await supabaseClient.from('programs').select('*');
                 if (error) throw error;
                 progs = data || [];
+                fetchedFromCloud = true;
                 const db = getMockDb();
                 db.programs = progs;
                 saveMockDb(db);
@@ -1913,22 +1938,29 @@ const FestDB = {
         }
 
         progs.forEach(p => {
-            // Live Supabase is authoritative
-            if (p.is_published === true) {
+            if (fetchedFromCloud && p.is_published !== undefined) {
+                // Live Supabase is strictly authoritative (prevents stale cache from restoring unpublished results)
+                p.is_published = (p.is_published === true);
+                if (p.is_published) {
+                    pubSet.add(p.id);
+                    if (p.code) pubSet.add(p.code);
+                } else {
+                    p.published_at = null;
+                    pubSet.delete(p.id);
+                    if (p.code) pubSet.delete(p.code);
+                }
+            } else if (p.is_published === true) {
                 pubSet.add(p.id);
                 if (p.code) pubSet.add(p.code);
-            } else if (pubSet.has(p.id) || (p.code && pubSet.has(p.code))) {
-                // Was marked published locally - auto-heal and sync to Supabase in background
+            } else if (!isLiveSupabase && (pubSet.has(p.id) || (p.code && pubSet.has(p.code)))) {
+                // Offline mock mode only: preserve published state locally
                 p.is_published = true;
                 pubSet.add(p.id);
                 if (p.code) pubSet.add(p.code);
-                if (supabaseClient) {
-                    try {
-                        this.publishProgramResults(p.id, true).then(() => {}, () => {});
-                    } catch (_) {}
-                }
             } else {
                 p.is_published = false;
+                pubSet.delete(p.id);
+                if (p.code) pubSet.delete(p.code);
             }
 
             const isSent = (p.sent_to_announce === true) || sentSet.has(p.id) || (p.code && sentSet.has(p.code));
@@ -2614,13 +2646,6 @@ const FestDB = {
             if (result) result.points_attribution = updates.points_attribution;
         }
 
-        if (result && result.updated_at && typeof TimerEngine !== 'undefined' && typeof TimerEngine.calibrateWithServerTime === 'function') {
-            const sTime = new Date(result.updated_at).getTime();
-            if (!isNaN(sTime) && sTime > 0) {
-                TimerEngine.calibrateWithServerTime(sTime);
-            }
-        }
-
         this.broadcastRealtime('PROGRAM_UPDATED', { id, updates, program: result });
         if (updates && updates.locked !== undefined) {
             this.broadcastRealtime('PROGRAM_LOCK_CHANGED', { programId: id, locked: updates.locked });
@@ -2727,26 +2752,39 @@ const FestDB = {
         if (typeof navigator !== 'undefined' && !navigator.onLine) {
             return 0; // Offline: avoid network attempts
         }
-        if (typeof window !== 'undefined' && window.location && (window.location.protocol === 'file:' || window.location.origin === 'null')) {
-            return 0; // Local filesystem mode: bypass CORS-restricted remote HEAD request
-        }
-        const t0 = Date.now();
-        if (supabaseClient) {
-            try {
-                if (typeof FEST_CONFIG !== 'undefined' && FEST_CONFIG.SUPABASE_URL) {
-                    const headRes = await fetch(FEST_CONFIG.SUPABASE_URL, { method: 'HEAD', cache: 'no-store' });
+        try {
+            const endpoints = [];
+            if (supabaseClient && typeof FEST_CONFIG !== 'undefined' && FEST_CONFIG.SUPABASE_URL) {
+                const cleanUrl = FEST_CONFIG.SUPABASE_URL.replace(/\/rest\/v1\/?$/, '').replace(/\/$/, '');
+                endpoints.push({
+                    url: `${cleanUrl}/rest/v1/programs?select=id`,
+                    headers: {
+                        'apikey': FEST_CONFIG.SUPABASE_ANON_KEY,
+                        'Authorization': `Bearer ${FEST_CONFIG.SUPABASE_ANON_KEY}`
+                    }
+                });
+                endpoints.push({ url: cleanUrl, headers: {} });
+            }
+            if (typeof window !== 'undefined' && window.location && /^https?:/i.test(window.location.protocol)) {
+                endpoints.push({ url: window.location.origin, headers: {} });
+            }
+
+            for (const ep of endpoints) {
+                try {
+                    const t0 = Date.now();
+                    const headRes = await fetch(ep.url, { method: 'HEAD', cache: 'no-store', headers: ep.headers });
                     const dateHeader = headRes.headers.get('date');
                     const t1 = Date.now();
                     if (dateHeader) {
                         const sTime = new Date(dateHeader).getTime();
-                        if (!isNaN(sTime)) {
+                        if (!isNaN(sTime) && sTime > 0) {
                             return TimerEngine.calibrateWithServerTime(sTime, t1 - t0);
                         }
                     }
-                }
-            } catch (e) {
-                console.debug("Server clock sync notice:", e.message);
+                } catch (_) {}
             }
+        } catch (e) {
+            console.debug("Server clock sync notice:", e.message);
         }
         return TimerEngine.getClockOffset();
     },
@@ -2907,7 +2945,7 @@ const FestDB = {
                 }
                 const squadsMap = this.getSquadsMap();
                 allData.forEach(r => {
-                    r.squad_code = r.squad_code || squadsMap[r.id] || '1';
+                    r.squad_code = r.squad_code || squadsMap[r.id] || squadsMap[`${r.program_id}_${r.member_id}`] || '1';
                 });
                 return allData;
             } catch (err) {
@@ -2917,7 +2955,7 @@ const FestDB = {
         const all = getMockDb().program_registrations || [];
         const squadsMap = this.getSquadsMap();
         all.forEach(r => {
-            r.squad_code = r.squad_code || squadsMap[r.id] || '1';
+            r.squad_code = r.squad_code || squadsMap[r.id] || squadsMap[`${r.program_id}_${r.member_id}`] || '1';
         });
         return programId ? all.filter(r => r.program_id === programId) : all;
     },
@@ -2944,7 +2982,7 @@ const FestDB = {
         return st === 'deployed' || st === 'completed' || st === 'finished' || st === 'published' || !!prog.is_published || !!prog.locked;
     },
 
-    async applyForProgram(programId, memberId, callerTeamId = null) {
+    async applyForProgram(programId, memberId, callerTeamId = null, squadCode = null) {
         if (this.isProgramLocked(programId)) {
             throw new Error('Registration is locked: Programme is currently conducting live on stage or already concluded.');
         }
@@ -2971,18 +3009,51 @@ const FestDB = {
         // Auto-confirmed upon submission (rules engine validates eligibility and quotas before apply)
         // Uses upsert on (program_id, member_id) to safely handle resubmissions after revision request or re-application
         if (supabaseClient) {
-            const { data, error } = await supabaseClient
+            let preservedLotCode = '';
+            try {
+                const { data: existingRow } = await supabaseClient
+                    .from('program_registrations')
+                    .select('lot_code')
+                    .eq('program_id', programId)
+                    .eq('member_id', memberId)
+                    .maybeSingle();
+                if (existingRow && existingRow.lot_code) preservedLotCode = existingRow.lot_code;
+            } catch (_) {}
+
+            const upsertRow = {
+                program_id: programId,
+                member_id: memberId,
+                status: 'confirmed',
+                lot_code: preservedLotCode,
+                updated_at: new Date().toISOString()
+            };
+            if (squadCode && this._hasSquadCodeColumn !== false) {
+                upsertRow.squad_code = String(squadCode);
+            }
+
+            let { data, error } = await supabaseClient
                 .from('program_registrations')
-                .upsert({
-                    program_id: programId,
-                    member_id: memberId,
-                    status: 'confirmed',
-                    lot_code: '',
-                    updated_at: new Date().toISOString()
-                }, { onConflict: 'program_id,member_id' })
+                .upsert(upsertRow, { onConflict: 'program_id,member_id' })
                 .select();
+            if (error && (error.code === '42703' || (error.message && error.message.includes('squad_code')))) {
+                this._hasSquadCodeColumn = false;
+                delete upsertRow.squad_code;
+                const retry = await supabaseClient
+                    .from('program_registrations')
+                    .upsert(upsertRow, { onConflict: 'program_id,member_id' })
+                    .select();
+                data = retry.data;
+                error = retry.error;
+            }
             if (error) throw error;
             const res = data[0];
+            if (res && squadCode) {
+                res.squad_code = String(squadCode);
+                const squadsMap = this.getSquadsMap();
+                if (res.id) squadsMap[res.id] = String(squadCode);
+                squadsMap[`${programId}_${memberId}`] = String(squadCode);
+                this.saveSquadsMap(squadsMap);
+            }
             this.broadcastRealtime('REGISTRATION_STATUS_CHANGED', { regId: res?.id, programId, memberId, status: 'confirmed' });
             return res;
         }
@@ -2990,8 +3061,15 @@ const FestDB = {
         let existing = (db.program_registrations || []).find(r => r.program_id === programId && r.member_id === memberId);
         if (existing) {
             existing.status = 'confirmed';
-            existing.lot_code = '';
+            existing.lot_code = existing.lot_code || '';
+            if (squadCode) existing.squad_code = String(squadCode);
             existing.updated_at = new Date().toISOString();
+            if (squadCode) {
+                const squadsMap = this.getSquadsMap();
+                if (existing.id) squadsMap[existing.id] = String(squadCode);
+                squadsMap[`${programId}_${memberId}`] = String(squadCode);
+                this.saveSquadsMap(squadsMap);
+            }
             saveMockDb(db);
             this.broadcastRealtime('REGISTRATION_STATUS_CHANGED', { regId: existing.id, programId, memberId, status: 'confirmed' });
             return existing;
@@ -3002,12 +3080,19 @@ const FestDB = {
             member_id: memberId,
             status: 'confirmed',
             lot_code: '',
+            squad_code: String(squadCode || '1'),
             duration_used: null,
             created_at: new Date().toISOString(),
             updated_at: new Date().toISOString()
         };
         db.program_registrations = db.program_registrations || [];
         db.program_registrations.push(newReg);
+        if (squadCode) {
+            const squadsMap = this.getSquadsMap();
+            squadsMap[newReg.id] = String(squadCode);
+            squadsMap[`${programId}_${memberId}`] = String(squadCode);
+            this.saveSquadsMap(squadsMap);
+        }
         saveMockDb(db);
         this.broadcastRealtime('REGISTRATION_STATUS_CHANGED', { regId: newReg.id, programId, memberId, status: 'confirmed' });
         return newReg;
@@ -3022,49 +3107,138 @@ const FestDB = {
         const results = [];
 
         if (supabaseClient) {
-            // Prepare records for bulk upsert
-            const records = entries.map(e => ({
-                program_id: e.programId,
-                member_id: e.memberId,
-                status: 'confirmed',
-                lot_code: e.lotCode || '',
-                squad_code: String(e.squadCode || e.squad_code || '1'),
-                updated_at: now
-            }));
+            // Deduplicate entries by (programId, memberId) and filter deleted IDs cleanly when UUIDs are used
+            const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+            const dedupedMap = new Map();
+            entries.forEach(e => {
+                if (!e || !e.programId || !e.memberId) return;
+                const pId = String(e.programId).trim();
+                const mId = String(e.memberId).trim();
+                dedupedMap.set(`${pId}_${mId}`, { ...e, programId: pId, memberId: mId });
+            });
+            let validEntries = Array.from(dedupedMap.values());
+            const uuidProgIds = Array.from(new Set(validEntries.map(e => e.programId).filter(id => UUID_RE.test(id))));
+            const uuidMemIds = Array.from(new Set(validEntries.map(e => e.memberId).filter(id => UUID_RE.test(id))));
 
-            let upsertData = null;
-            try {
-                const { data, error } = await supabaseClient
-                    .from('program_registrations')
-                    .upsert(records, { onConflict: 'program_id,member_id' })
-                    .select();
-                if (error) throw error;
-                upsertData = data;
-            } catch (err) {
-                if (err && (err.code === '42703' || (err.message && err.message.includes('squad_code')))) {
-                    console.warn("Supabase program_registrations table missing squad_code column. Retrying upsert without it:", err.message);
-                    const retryRecords = records.map(r => {
-                        const copy = { ...r };
-                        delete copy.squad_code;
-                        return copy;
-                    });
-                    const { data: retryData, error: retryErr } = await supabaseClient
-                        .from('program_registrations')
-                        .upsert(retryRecords, { onConflict: 'program_id,member_id' })
-                        .select();
-                    if (retryErr) throw retryErr;
-                    upsertData = retryData;
-                } else {
-                    throw err;
+            const memberTeamMap = new Map();
+            if (uuidProgIds.length > 0 || uuidMemIds.length > 0) {
+                const [validProgsRes, validMemsRes] = await Promise.all([
+                    uuidProgIds.length > 0 ? supabaseClient.from('programs').select('id').in('id', uuidProgIds) : Promise.resolve({ data: null, error: null }),
+                    uuidMemIds.length > 0 ? supabaseClient.from('members').select('id, team_id').in('id', uuidMemIds) : Promise.resolve({ data: null, error: null })
+                ]);
+                const validProgSet = (!validProgsRes.error && Array.isArray(validProgsRes.data))
+                    ? new Set(validProgsRes.data.map(r => String(r.id)))
+                    : null;
+                let validMemSet = null;
+                if (!validMemsRes.error && Array.isArray(validMemsRes.data)) {
+                    validMemSet = new Set(validMemsRes.data.map(r => String(r.id)));
+                    validMemsRes.data.forEach(m => { memberTeamMap.set(String(m.id), m.team_id ? String(m.team_id) : null); });
+                }
+                if (validProgSet || validMemSet) {
+                    const beforeCount = validEntries.length;
+                    validEntries = validEntries.filter(e =>
+                        (!validProgSet || !UUID_RE.test(e.programId) || validProgSet.has(e.programId)) &&
+                        (!validMemSet || !UUID_RE.test(e.memberId) || validMemSet.has(e.memberId))
+                    );
+                    if (validEntries.length < beforeCount) {
+                        console.warn(`[FestDB] Skipped ${beforeCount - validEntries.length} stale registration entry(ies) referencing deleted program/member IDs.`);
+                    }
                 }
             }
+            if (validEntries.length === 0) {
+                throw new Error('Selected programmes or candidates are outdated or no longer exist in the database. Please refresh or click Sync from Cloud.');
+            }
+
+            // Preserve existing lot_code for unchanged squad assignments and inherit squad lot_code for newly added squadmates
+            const existingByProgMem = new Map();
+            const squadLotByKey = new Map();
+            const uniqueProgIds = Array.from(new Set(validEntries.map(e => e.programId)));
+            if (uniqueProgIds.length > 0) {
+                try {
+                    const hasSquadCol = this._hasSquadCodeColumn !== false;
+                    let exRes = await supabaseClient
+                        .from('program_registrations')
+                        .select(hasSquadCol ? 'program_id, member_id, lot_code, squad_code, members(team_id)' : 'program_id, member_id, lot_code, members(team_id)')
+                        .in('program_id', uniqueProgIds);
+                    if (exRes.error && (exRes.error.code === '42703' || (exRes.error.message && exRes.error.message.includes('squad_code')))) {
+                        this._hasSquadCodeColumn = false;
+                        exRes = await supabaseClient
+                            .from('program_registrations')
+                            .select('program_id, member_id, lot_code, members(team_id)')
+                            .in('program_id', uniqueProgIds);
+                    }
+                    if (!exRes.error && Array.isArray(exRes.data)) {
+                        const existingSquadMap = this.getSquadsMap();
+                        exRes.data.forEach(r => {
+                            const sq = String(r.squad_code || existingSquadMap[`${r.program_id}_${r.member_id}`] || '1');
+                            const lot = (r.lot_code || '').trim();
+                            existingByProgMem.set(`${r.program_id}_${r.member_id}`, { lot_code: lot, squad_code: sq });
+                            const tid = (r.members && r.members.team_id) ? String(r.members.team_id) : memberTeamMap.get(String(r.member_id));
+                            if (lot && tid) {
+                                const sqKey = `${r.program_id}_${tid}_${sq}`;
+                                if (!squadLotByKey.has(sqKey)) squadLotByKey.set(sqKey, lot);
+                            }
+                        });
+                    }
+                } catch (_) {}
+            }
+
+            const resolveEntryLotCode = (e) => {
+                if (e.lotCode !== undefined && e.lotCode !== null && String(e.lotCode).trim() !== '') {
+                    return String(e.lotCode).trim().toUpperCase();
+                }
+                const targetSq = String(e.squadCode || e.squad_code || '1');
+                const existing = existingByProgMem.get(`${e.programId}_${e.memberId}`);
+                if (existing && existing.squad_code === targetSq && existing.lot_code) {
+                    return existing.lot_code;
+                }
+                const tid = memberTeamMap.get(String(e.memberId)) || (callerTeamId ? String(callerTeamId) : null);
+                if (tid) {
+                    const inheritedLot = squadLotByKey.get(`${e.programId}_${tid}_${targetSq}`);
+                    if (inheritedLot) return inheritedLot;
+                }
+                return '';
+            };
+
+            const buildRecords = (includeSquadCol) => validEntries.map(e => {
+                const row = {
+                    program_id: e.programId,
+                    member_id: e.memberId,
+                    status: 'confirmed',
+                    lot_code: resolveEntryLotCode(e),
+                    updated_at: now
+                };
+                if (includeSquadCol) {
+                    row.squad_code = String(e.squadCode || e.squad_code || '1');
+                }
+                return row;
+            });
+
+            const hasSquadCol = this._hasSquadCodeColumn !== false;
+            let { data: upsertData, error } = await supabaseClient
+                .from('program_registrations')
+                .upsert(buildRecords(hasSquadCol), { onConflict: 'program_id,member_id' })
+                .select();
+
+            if (error && (error.code === '42703' || (error.message && error.message.includes('squad_code')))) {
+                console.warn("Supabase program_registrations table missing squad_code column. Retrying upsert without it:", error.message);
+                this._hasSquadCodeColumn = false;
+                const retry = await supabaseClient
+                    .from('program_registrations')
+                    .upsert(buildRecords(false), { onConflict: 'program_id,member_id' })
+                    .select();
+                upsertData = retry.data;
+                error = retry.error;
+            }
+            if (error) throw error;
 
             const squadsMap = this.getSquadsMap();
             (upsertData || []).forEach(r => {
-                const matchedEntry = entries.find(e => String(e.programId) === String(r.program_id) && String(e.memberId) === String(r.member_id));
+                const matchedEntry = validEntries.find(e => String(e.programId) === String(r.program_id) && String(e.memberId) === String(r.member_id));
                 const sCode = String(matchedEntry?.squadCode || matchedEntry?.squad_code || r.squad_code || '1');
                 r.squad_code = sCode;
                 if (r.id) squadsMap[r.id] = sCode;
+                squadsMap[`${r.program_id}_${r.member_id}`] = sCode;
             });
             this.saveSquadsMap(squadsMap);
             results.push(...(upsertData || []));
@@ -3077,11 +3251,13 @@ const FestDB = {
                 const sCode = String(e.squadCode || e.squad_code || '1');
                 let existing = db.program_registrations.find(r => r.program_id === e.programId && r.member_id === e.memberId);
                 if (existing) {
+                    const sameSquad = String(existing.squad_code || '1') === sCode;
                     existing.status = 'confirmed';
-                    existing.lot_code = e.lotCode || existing.lot_code || '';
+                    existing.lot_code = e.lotCode || (sameSquad ? (existing.lot_code || '') : '');
                     existing.squad_code = sCode;
                     existing.updated_at = now;
                     squadsMap[existing.id] = sCode;
+                    squadsMap[`${existing.program_id}_${existing.member_id}`] = sCode;
                     results.push(existing);
                 } else {
                     const newReg = {
@@ -3097,6 +3273,7 @@ const FestDB = {
                     };
                     db.program_registrations.push(newReg);
                     squadsMap[newReg.id] = sCode;
+                    squadsMap[`${newReg.program_id}_${newReg.member_id}`] = sCode;
                     results.push(newReg);
                 }
             });
@@ -4049,8 +4226,13 @@ const FestDB = {
     async publishProgramResults(progId, isPublished) {
         const pubSet = this.getPublishedProgramIds();
         const db = getMockDb();
-        const p = (db.programs || []).find(x => x.id === progId || x.code === progId)
-            || (typeof gPrograms !== 'undefined' && Array.isArray(gPrograms) ? gPrograms.find(x => x.id === progId || x.code === progId) : null);
+        const dbProg = (db.programs || []).find(x => x.id === progId || x.code === progId) || null;
+        const memProg = (typeof gPrograms !== 'undefined' && Array.isArray(gPrograms))
+            ? gPrograms.find(x => x.id === progId || x.code === progId) || null
+            : null;
+        const p = dbProg || memProg;
+
+        const publishedAt = isPublished ? new Date().toISOString() : null;
 
         if (isPublished) {
             pubSet.add(progId);
@@ -4063,15 +4245,92 @@ const FestDB = {
         }
         this.savePublishedProgramIds(pubSet);
 
-        // Update in mockDb
+        // Update both cached mockDb and live in-memory programme objects
+        [dbProg, memProg].forEach(targetProg => {
+            if (!targetProg) return;
+            targetProg.is_published = !!isPublished;
+            targetProg.published_at = publishedAt;
+            if (isPublished) targetProg.status = 'completed';
+        });
+        if (dbProg) saveMockDb(db);
+
+        // Persist in Supabase (throws on error or 0 matched rows so unpublish/publish never silently fails)
+        if (supabaseClient) {
+            const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(progId);
+            const targetUuid = isUuid ? progId : (p?.id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(p.id) ? p.id : null);
+            const targetCode = !isUuid ? progId : (p?.code || null);
+
+            const updatePayload = {
+                is_published: !!isPublished,
+                published_at: publishedAt
+            };
+            if (isPublished) {
+                updatePayload.status = 'completed';
+            }
+
+            let query = supabaseClient.from('programs').update(updatePayload);
+            if (targetUuid) {
+                query = query.eq('id', targetUuid);
+            } else if (targetCode) {
+                query = query.eq('code', targetCode);
+            } else {
+                query = query.eq('id', progId);
+            }
+
+            const { data, error } = await query.select('id, is_published, published_at');
+            if (error) {
+                console.error("Supabase publish update error:", error);
+                throw error;
+            }
+            if (!data || data.length === 0) {
+                throw new Error('Programme not found or publish status update returned 0 rows in Supabase.');
+            }
+            console.log(`✅ Supabase program publish status updated for ${targetCode || targetUuid || progId}: is_published = ${isPublished}`, data);
+        }
+
+        // Broadcast cross-client / cross-device realtime notification
+        if (typeof this.broadcastRealtime === 'function') {
+            this.broadcastRealtime('PROGRAM_PUBLISHED', {
+                id: p?.id || progId,
+                code: p?.code || null,
+                is_published: !!isPublished,
+                published_at: publishedAt
+            });
+        }
+
+        window.dispatchEvent(new CustomEvent('fest-program-published-changed', {
+            detail: { progId, isPublished: !!isPublished, published_at: publishedAt }
+        }));
+
+        return { id: p?.id || progId, is_published: !!isPublished, published_at: publishedAt };
+    },
+
+    async resetProgramToRegistration(progId) {
+        const pubSet = this.getPublishedProgramIds();
+        const sentSet = this.getSentToAnnounceProgramIds();
+        const db = getMockDb();
+        const p = (db.programs || []).find(x => x.id === progId || x.code === progId)
+            || (typeof gPrograms !== 'undefined' && Array.isArray(gPrograms) ? gPrograms.find(x => x.id === progId || x.code === progId) : null);
+
+        pubSet.delete(progId);
+        sentSet.delete(progId);
+        if (p?.id) { pubSet.delete(p.id); sentSet.delete(p.id); }
+        if (p?.code) { pubSet.delete(p.code); sentSet.delete(p.code); }
+        this.savePublishedProgramIds(pubSet);
+        this.saveSentToAnnounceProgramIds(sentSet);
+
         if (p) {
-            p.is_published = !!isPublished;
-            p.published_at = isPublished ? new Date().toISOString() : null;
-            if (isPublished) p.status = 'completed';
+            p.status = 'draft';
+            p.locked = false;
+            p.is_published = false;
+            p.published_at = null;
+            p.active_code = null;
+            p.timer_state = null;
+            p.judge_names = {};
+            p.tie_resolution = null;
             saveMockDb(db);
         }
 
-        // Try updating in Supabase
         if (supabaseClient) {
             try {
                 const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(progId);
@@ -4079,12 +4338,16 @@ const FestDB = {
                 const targetCode = !isUuid ? progId : (p?.code || null);
 
                 const updatePayload = {
-                    is_published: !!isPublished,
-                    published_at: isPublished ? new Date().toISOString() : null
+                    status: 'draft',
+                    locked: false,
+                    is_published: false,
+                    published_at: null,
+                    active_code: null,
+                    timer_state: null,
+                    judge_names: {},
+                    tie_resolution: null,
+                    updated_at: new Date().toISOString()
                 };
-                if (isPublished) {
-                    updatePayload.status = 'completed';
-                }
 
                 let query = supabaseClient.from('programs').update(updatePayload);
                 if (targetUuid) {
@@ -4094,33 +4357,22 @@ const FestDB = {
                 } else {
                     query = query.eq('id', progId);
                 }
-
-                const { data, error } = await query;
-                if (error) {
-                    console.error("Supabase publish update error:", error);
-                } else {
-                    console.log(`✅ Supabase program publish status updated for ${targetCode || targetUuid || progId}: is_published = ${isPublished}`);
-                }
+                const { error } = await query;
+                if (error) console.error("Supabase resetProgramToRegistration error:", error);
             } catch (err) {
-                console.warn("Supabase update exception:", err);
+                console.error("Supabase resetProgramToRegistration exception:", err);
             }
         }
 
-        // Broadcast cross-client / cross-device realtime notification
         if (typeof this.broadcastRealtime === 'function') {
-            this.broadcastRealtime('PROGRAM_PUBLISHED', {
-                id: p?.id || progId,
-                code: p?.code,
-                is_published: !!isPublished,
-                published_at: isPublished ? new Date().toISOString() : null
-            });
+            this.broadcastRealtime('PROGRAM_UPDATED', { id: p?.id || progId, code: p?.code, status: 'draft', locked: false, is_published: false });
         }
 
         window.dispatchEvent(new CustomEvent('fest-program-published-changed', {
-            detail: { progId, isPublished: !!isPublished }
+            detail: { progId, isPublished: false }
         }));
 
-        return { id: progId, is_published: !!isPublished };
+        return { id: progId, status: 'draft', locked: false, is_published: false };
     },
 
     // --- Sent to Announce Desk Tracking ---

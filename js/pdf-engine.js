@@ -1310,8 +1310,8 @@ const PdfEngine = {
 
                 if (cand && !cand.isAbsent) {
                     scoreDisplay = cand.exactDisplay;
-                    const pct = (cand.exactScore10 / 10) * 100;
-                    const gradeObj = RulesEngine.computeGrade ? RulesEngine.computeGrade(pct) : { letter: '-' };
+                    const pct = cand.exactScore100 !== undefined ? cand.exactScore100 : (cand.exactScore10 / 10) * 100;
+                    const gradeObj = (cand.gradeLetter && cand.gradeLetter !== '-') ? { letter: cand.gradeLetter } : (RulesEngine.computeGrade ? RulesEngine.computeGrade(pct) : { letter: '-' });
                     gradeDisplay = gradeObj.letter;
 
                     const isIndiv = (typeof RulesEngine !== 'undefined' && RulesEngine.isIndividualEligible)
@@ -1338,7 +1338,7 @@ const PdfEngine = {
                         rankDisplay = `Rank #${cand.rank}`;
                     }
 
-                    if (cand.rank <= 3 && cand.championshipPoints > 0) {
+                    if (cand.championshipPoints > 0) {
                         if (isIndiv) {
                             ptsDisplay = `${cand.formattedPoints} pts`;
                             totalChampionshipPoints += cand.championshipPoints;
@@ -1642,8 +1642,8 @@ const PdfEngine = {
                     const isFirst = cand.rank === 1;
                     const isSecond = cand.rank === 2;
                     const isThird = cand.rank === 3;
-                    const pct = (cand.exactScore10 / 10) * 100;
-                    const gradeObj = RulesEngine.computeGrade ? RulesEngine.computeGrade(pct) : { letter: '-' };
+                    const pct = cand.exactScore100 !== undefined ? cand.exactScore100 : (cand.exactScore10 / 10) * 100;
+                    const gradeObj = (cand.gradeLetter && cand.gradeLetter !== '-') ? { letter: cand.gradeLetter } : (RulesEngine.computeGrade ? RulesEngine.computeGrade(pct) : { letter: '-' });
 
                     const positionText = isFirst ? '1st Place' : (isSecond ? '2nd Place' : (isThird ? '3rd Place' : `Rank #${cand.rank}`));
                     tableBody.push({
