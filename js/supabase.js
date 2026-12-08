@@ -950,28 +950,16 @@ const FestDB = {
             }
         } else {
             const db = getMockDb();
-            // Automatically clean out any stale General / Public Zone row in mock DB
-            if (db.competition_rules && db.competition_rules.some(r => {
-                const s = (r.section || '').toLowerCase();
-                return s === 'general' || s === 'public zone' || s === 'public';
-            })) {
-                db.competition_rules = db.competition_rules.filter(r => {
-                    const s = (r.section || '').toLowerCase();
-                    return s !== 'general' && s !== 'public zone' && s !== 'public';
-                });
-                saveMockDb(db);
-            }
             rules = db.competition_rules || [];
         }
-        // Filter out public zone / general items (these are open group items outside individual quotas)
-        rules = rules.filter(r => {
+
+        // Only auto-seed when offline mock mode is active, OR when live cloud query succeeded with 0 section rules
+        // AND members already exist with sections that lack rules (never resurrect deleted defaults on query error).
+        const nonGeneralRules = (rules || []).filter(r => {
             const s = (r.section || '').toLowerCase();
             return s !== 'general' && s !== 'public zone' && s !== 'public';
         });
-
-        // Only auto-seed when offline mock mode is active, OR when live cloud query succeeded with 0 rules
-        // AND members already exist with sections that lack rules (never resurrect deleted defaults on query error).
-        if ((!rules || rules.length === 0) && (!supabaseClient || cloudQueryOk)) {
+        if (nonGeneralRules.length === 0 && (!supabaseClient || cloudQueryOk)) {
             const detectedSecs = new Set();
             try {
                 if (supabaseClient) {
