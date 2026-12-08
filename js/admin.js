@@ -177,12 +177,22 @@ function getAdminSession() {
 
 function showAdminLoginOverlay() {
     const overlay = document.getElementById('adminLoginOverlay');
-    if (overlay) overlay.classList.remove('hidden');
+    if (overlay) {
+        overlay.classList.remove('hidden');
+        overlay.querySelectorAll('#adminLoginEmail, #adminLoginPassword').forEach(el => {
+            el.disabled = false;
+        });
+    }
 }
 
 function hideAdminLoginOverlay() {
     const overlay = document.getElementById('adminLoginOverlay');
-    if (overlay) overlay.classList.add('hidden');
+    if (overlay) {
+        overlay.classList.add('hidden');
+        overlay.querySelectorAll('#adminLoginEmail, #adminLoginPassword').forEach(el => {
+            el.disabled = true;
+        });
+    }
 }
 
 function switchAdminAuthMode(mode) {

@@ -5936,3 +5936,130 @@ if (typeof window !== 'undefined') {
     window.addEventListener('offline', _notifyNetworkStatusChange);
 }
 
+// ==============================================================================
+// NON-LOGIN AUTOFILL GUARD (Prevent Chrome/Edge Gmail autofill in Search & Programme inputs)
+// Preserves browser autofill strictly for login forms; shields all workspace & modal inputs.
+// ==============================================================================
+(function initNonLoginAutofillGuard() {
+    if (typeof document === 'undefined' || typeof window === 'undefined') return;
+    if (window.__festNonLoginAutofillGuardInit) return;
+    window.__festNonLoginAutofillGuardInit = true;
+
+    const LOGIN_FORM_IDS = new Set([
+        'adminEmailLoginForm',
+        'leaderDirectLoginForm',
+        'judgeDirectLoginForm',
+        'memberDirectLoginForm'
+    ]);
+    const LOGIN_INPUT_IDS = new Set([
+        'adminLoginEmail',
+        'adminLoginPassword',
+        'leaderAccessCodeInput',
+        'judgeAccessCodeInput',
+        'directChestInput'
+    ]);
+    const TEXT_LOCKABLE_TYPES = new Set(['text', 'search', 'tel', 'url', 'email']);
+    const ALL_GUARDED_TYPES = new Set(['text', 'search', 'tel', 'url', 'email', 'number', 'password']);
+    let afUidCounter = 0;
+
+    function isLoginExempt(el) {
+        if (!el || !el.tagName) return true;
+        if (el.id && (LOGIN_INPUT_IDS.has(el.id) || LOGIN_FORM_IDS.has(el.id))) return true;
+        if (typeof el.closest === 'function') {
+            if (el.closest('[data-allow-autofill="true"]')) return true;
+            const parentForm = el.closest('form');
+            if (parentForm && parentForm.id && LOGIN_FORM_IDS.has(parentForm.id)) return true;
+        }
+        return false;
+    }
+
+    function guardElement(el) {
+        if (!el || el.nodeType !== 1) return;
+        const tag = el.tagName;
+
+        if (tag === 'FORM') {
+            if (!isLoginExempt(el)) {
+                el.setAttribute('autocomplete', 'off');
+            }
+            return;
+        }
+
+        if (tag !== 'INPUT' && tag !== 'TEXTAREA') return;
+        if (isLoginExempt(el)) return;
+
+        const inputType = tag === 'TEXTAREA' ? 'text' : String(el.getAttribute('type') || 'text').toLowerCase();
+        if (!ALL_GUARDED_TYPES.has(inputType)) return;
+
+        el.setAttribute('autocomplete', 'one-time-code');
+        el.setAttribute('aria-autocomplete', 'none');
+        el.setAttribute('data-lpignore', 'true');
+        el.setAttribute('data-1p-ignore', 'true');
+        el.setAttribute('data-bwignore', 'true');
+        el.setAttribute('data-form-type', 'other');
+
+        if (!el.getAttribute('name')) {
+            afUidCounter += 1;
+            el.setAttribute('name', `nf_${el.id || afUidCounter}`);
+        }
+
+        if ((tag === 'TEXTAREA' || TEXT_LOCKABLE_TYPES.has(inputType)) && el.dataset.afGuard !== '1') {
+            // Preserve inputs already marked readOnly or autofocus by app code
+            if (!el.readOnly && !el.disabled && !el.autofocus && document.activeElement !== el) {
+                el.dataset.afGuard = '1';
+                el.readOnly = true;
+            }
+        }
+    }
+
+    function scanSubtree(root) {
+        if (!root || root.nodeType !== 1) return;
+        guardElement(root);
+        if (typeof root.querySelectorAll === 'function') {
+            root.querySelectorAll('form, input, textarea').forEach(guardElement);
+        }
+    }
+
+    function unlockIfGuarded(e) {
+        const el = e && e.target;
+        if (el && el.dataset && el.dataset.afGuard === '1' && el.readOnly) {
+            el.readOnly = false;
+        }
+    }
+
+    function relockIfGuarded(e) {
+        const el = e && e.target;
+        if (el && el.dataset && el.dataset.afGuard === '1' && !el.disabled) {
+            el.readOnly = true;
+        }
+    }
+
+    function startGuard() {
+        scanSubtree(document.body || document.documentElement);
+
+        ['pointerdown', 'mousedown', 'touchstart', 'keydown', 'focusin'].forEach(evt => {
+            document.addEventListener(evt, unlockIfGuarded, true);
+        });
+        document.addEventListener('blur', relockIfGuarded, true);
+
+        if (typeof MutationObserver !== 'undefined' && document.body) {
+            const observer = new MutationObserver((mutations) => {
+                for (let i = 0; i < mutations.length; i++) {
+                    const added = mutations[i].addedNodes;
+                    for (let j = 0; j < added.length; j++) {
+                        if (added[j] && added[j].nodeType === 1) {
+                            scanSubtree(added[j]);
+                        }
+                    }
+                }
+            });
+            observer.observe(document.body, { childList: true, subtree: true });
+        }
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', startGuard);
+    } else {
+        startGuard();
+    }
+})();
+
