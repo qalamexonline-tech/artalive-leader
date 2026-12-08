@@ -1,5 +1,5 @@
 // Art Alive Leader Service Worker - PWA Standalone Support
-const CACHE_NAME = 'art-alive-leader-v12';
+const CACHE_NAME = 'art-alive-leader-v13';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();

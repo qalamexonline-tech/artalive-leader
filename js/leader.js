@@ -5422,6 +5422,13 @@ function updateProgramDropdown() {
 
     if (elRev) elRev.innerText = cntRevision;
 
+    if (currentProgStatusFilter === 'revision' && cntRevision === 0) {
+        currentProgStatusFilter = 'all';
+        document.querySelectorAll('#prog-status-filters button, #prog-status-filters .chip').forEach(c => {
+            c.classList.toggle('selected', c.dataset.status === 'all');
+        });
+    }
+
 
 
     // Update Dropdown Option Counts (Like Admin Pages)
@@ -5874,14 +5881,17 @@ window.handleProgramSelect = function(prog, options = {}) {
         if (hasExplicitDraft) {
             draftedMemIds.forEach(id => selectedMemberIds.add(String(id)));
         } else {
-            // Auto-select members undergoing revision for this programme only on first visit (when no explicit draft exists)
-            const revRegs = (lAllRegistrations || []).filter(r =>
+            // Auto-select existing team candidates for revision programmes on first visit (keep both revision_requested and already-confirmed teammates)
+            const myProgTeamRegs = (lAllRegistrations || []).filter(r =>
                 String(r.program_id) === String(currentProgram.id) &&
-                r.status === 'revision_requested' &&
+                r.status !== 'cancelled' &&
                 lTeamMembers.some(m => String(m.id) === String(r.member_id)) &&
                 (maxSquads <= 1 || String(r.squad_code || '1') === String(window.currentActiveSquad))
             );
-            revRegs.forEach(r => selectedMemberIds.add(String(r.member_id)));
+            const hasAnyRev = myProgTeamRegs.some(r => r.status === 'revision_requested');
+            if (hasAnyRev) {
+                myProgTeamRegs.forEach(r => selectedMemberIds.add(String(r.member_id)));
+            }
             if (selectedMemberIds.size > 0) {
                 setDraftMembersForSquad(currentProgram.id, window.currentActiveSquad, Array.from(selectedMemberIds));
                 saveTeamDraft();
@@ -6499,16 +6509,35 @@ window.submitProgramRevision = async function(programId) {
 
 
 
-        // 3. Mark draft synced with cloud so subsequent cross-device loads don't treat it as unsaved
+        // 3. Preserve any unsaved local drafts on OTHER programmes while marking this revision programme synced
+        const strSubmittedProgId = String(programId);
+        let savedOtherDrafts = null;
+        if (lDraftRegistrations && lDraftUserModified) {
+            const myTeamMemberIds = new Set((lTeamMembers || []).map(m => String(m.id)));
+            const hasOtherUnsaved = Object.keys(lDraftRegistrations).some(pid => {
+                if (String(pid) === strSubmittedProgId) return false;
+                const draftIds = getAllDraftMembersForProg(pid).map(String).sort().join(',');
+                const cloudIds = Array.from(new Set(
+                    (lAllRegistrations || [])
+                        .filter(r => String(r.program_id) === String(pid) && r.status !== 'cancelled' && myTeamMemberIds.has(String(r.member_id)))
+                        .map(r => String(r.member_id))
+                )).sort().join(',');
+                return draftIds !== cloudIds;
+            });
+            if (hasOtherUnsaved) {
+                savedOtherDrafts = {};
+                Object.entries(lDraftRegistrations).forEach(([pid, val]) => {
+                    if (String(pid) !== strSubmittedProgId) {
+                        savedOtherDrafts[pid] = JSON.parse(JSON.stringify(val));
+                    }
+                });
+            }
+        }
 
         if (lDraftRegistrations) {
-
-            lDraftUserModified = false;
-
-            lDraftSubmitted = true;
-
+            lDraftUserModified = !!savedOtherDrafts;
+            lDraftSubmitted = !savedOtherDrafts;
             saveTeamDraft();
-
         }
 
 
@@ -6530,6 +6559,16 @@ window.submitProgramRevision = async function(programId) {
         window._isEditingRevision = false;
 
         await loadLeaderData(false);
+
+        if (savedOtherDrafts) {
+            Object.entries(savedOtherDrafts).forEach(([pid, val]) => {
+                lDraftRegistrations[pid] = val;
+            });
+            lDraftUserModified = true;
+            lDraftSubmitted = false;
+            saveTeamDraft();
+            updateProgramDropdown();
+        }
 
     } catch (err) {
 
