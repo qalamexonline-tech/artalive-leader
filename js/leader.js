@@ -596,6 +596,21 @@ function getProgramMaxSquads(prog) {
     return 1;
 }
 
+function hasExplicitDraftForSquad(progId, squadCode = '1') {
+    const key = String(progId);
+    if (!lDraftRegistrations || !Object.prototype.hasOwnProperty.call(lDraftRegistrations, key)) {
+        return false;
+    }
+    const raw = lDraftRegistrations[key];
+    if (Array.isArray(raw)) {
+        return String(squadCode) === '1';
+    }
+    if (typeof raw === 'object' && raw !== null) {
+        return Object.prototype.hasOwnProperty.call(raw, String(squadCode));
+    }
+    return false;
+}
+
 function getDraftMembersForSquad(progId, squadCode = '1') {
     const raw = lDraftRegistrations[progId];
     if (!raw) return [];
@@ -796,7 +811,7 @@ function loadTeamDraft(forceFromDb = false) {
                     const hasNewerCloudChanges = latestCloudTs > 0 && draftSavedTs > 0 && latestCloudTs > (draftSavedTs + 2000);
                     const hasNoUnsavedEdits = !parsed.userModified || !!parsed.isSubmitted;
 
-                    if (hasNoUnsavedEdits || hasNewerCloudChanges || (myTeamRegs.length > 0 && localCount < myTeamRegs.length)) {
+                    if (hasNoUnsavedEdits || hasNewerCloudChanges || (!parsed.userModified && myTeamRegs.length > 0 && localCount < myTeamRegs.length)) {
                         console.log(`[SYNC] Syncing leader draft from authoritative cloud database (cloud=${myTeamRegs.length}, local=${localCount}, unsaved=${!!parsed.userModified}, newerCloud=${hasNewerCloudChanges}).`);
                     } else {
                         lDraftRegistrations = {};
@@ -810,13 +825,14 @@ function loadTeamDraft(forceFromDb = false) {
                             const validMemSet = (lTeamMembers && lTeamMembers.length > 0) ? new Set(lTeamMembers.map(m => String(m.id))) : null;
 
                             if (Array.isArray(val)) {
+                                const beforeLen = val.length;
                                 let filteredIds = val.map(String);
                                 if (validMemSet) {
-                                    const beforeLen = filteredIds.length;
                                     filteredIds = filteredIds.filter(mid => validMemSet.has(mid));
                                     if (filteredIds.length !== beforeLen) draftPurged = true;
                                 }
-                                if (filteredIds.length > 0) {
+                                // Preserve explicit [] so a deselected revision participant does not re-select
+                                if (filteredIds.length > 0 || beforeLen === 0) {
                                     lDraftRegistrations[String(pid)] = Array.from(new Set(filteredIds));
                                 }
                             } else if (typeof val === 'object' && val !== null) {
@@ -824,13 +840,13 @@ function loadTeamDraft(forceFromDb = false) {
                                 let hasAny = false;
                                 Object.entries(val).forEach(([sCode, sIds]) => {
                                     if (!Array.isArray(sIds)) return;
+                                    const beforeLen = sIds.length;
                                     let filteredIds = sIds.map(String);
                                     if (validMemSet) {
-                                        const beforeLen = filteredIds.length;
                                         filteredIds = filteredIds.filter(mid => validMemSet.has(mid));
                                         if (filteredIds.length !== beforeLen) draftPurged = true;
                                     }
-                                    if (filteredIds.length > 0) {
+                                    if (filteredIds.length > 0 || beforeLen === 0) {
                                         squadObj[String(sCode)] = Array.from(new Set(filteredIds));
                                         hasAny = true;
                                     }
@@ -3570,7 +3586,7 @@ window.switchLeaderTab = function(tabId, updateHistory = true) {
         if (currentProgram) {
 
             const freshProg = (lPrograms || []).find(p => String(p.id) === String(currentProgram.id)) || currentProgram;
-            handleProgramSelect(freshProg, { preserveSquad: true });
+            handleProgramSelect(freshProg, { preserveSquad: true, preserveScroll: true });
 
         }
 
@@ -4313,7 +4329,7 @@ async function loadLeaderData(fullReload = true) {
         if (currentProgram) {
 
             const freshProg = (lPrograms || []).find(p => String(p.id) === String(currentProgram.id)) || currentProgram;
-            handleProgramSelect(freshProg, { preserveSquad: true });
+            handleProgramSelect(freshProg, { preserveSquad: true, preserveScroll: true });
 
         }
 
@@ -5132,7 +5148,7 @@ window.handleSelectProgramById = function(progId) {
 
         switchLeaderTab('registration');
 
-        window.handleProgramSelect(prog);
+        window.handleProgramSelect(prog, { preserveScroll: true });
 
         if (window.innerWidth <= 960) {
 
@@ -5148,7 +5164,7 @@ window.handleSelectProgramById = function(progId) {
 
             const detailsDiv = document.getElementById('selected-program-info') || document.getElementById('selectedProgDetails');
 
-            if (detailsDiv) detailsDiv.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            if (detailsDiv) detailsDiv.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 
         }
 
@@ -5178,6 +5194,22 @@ window.handleProgramChange = function() {
 
 
 
+function scrollProgCardIntoNav(card) {
+    if (!card) return;
+    const navList = document.getElementById('regStudioProgList');
+    if (navList && navList.contains(card) && navList.scrollHeight > navList.clientHeight) {
+        const listTop = navList.scrollTop;
+        const listBottom = listTop + navList.clientHeight;
+        const cardTop = card.offsetTop;
+        const cardBottom = cardTop + card.offsetHeight;
+        if (cardTop < listTop) {
+            navList.scrollTo({ top: Math.max(0, cardTop - 8), behavior: 'smooth' });
+        } else if (cardBottom > listBottom) {
+            navList.scrollTo({ top: cardBottom - navList.clientHeight + 8, behavior: 'smooth' });
+        }
+    }
+}
+
 window.navigateProgram = function(direction) {
 
     const filtered = getFilteredPrograms();
@@ -5200,11 +5232,11 @@ window.navigateProgram = function(direction) {
 
     if (nextProg) {
 
-        window.handleProgramSelect(nextProg);
+        window.handleProgramSelect(nextProg, { preserveScroll: true });
 
         const card = document.getElementById(`regNavCard_${nextProg.id}`);
 
-        if (card) card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        scrollProgCardIntoNav(card);
 
     }
 
@@ -5471,6 +5503,8 @@ function updateProgramDropdown() {
 
     if (progListEl) {
 
+        const prevProgScrollTop = progListEl.scrollTop;
+
         if (filtered.length === 0) {
 
             if (!lPrograms || lPrograms.length === 0) {
@@ -5627,6 +5661,10 @@ function updateProgramDropdown() {
 
         }
 
+        if (prevProgScrollTop > 0) {
+            progListEl.scrollTop = Math.min(prevProgScrollTop, Math.max(0, progListEl.scrollHeight - progListEl.clientHeight));
+        }
+
     }
 
 
@@ -5780,7 +5818,9 @@ window.handleProgramSelect = function(prog, options = {}) {
 
         activeCard.classList.add('active');
 
-        activeCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        if (!isSameProg && !options.preserveScroll) {
+            scrollProgCardIntoNav(activeCard);
+        }
 
     }
 
@@ -5828,12 +5868,13 @@ window.handleProgramSelect = function(prog, options = {}) {
             setDraftMembersForSquad(currentProgram.id, window.currentActiveSquad, Array.from(selectedMemberIds));
         }
     } else {
+        const hasExplicitDraft = hasExplicitDraftForSquad(currentProgram.id, window.currentActiveSquad);
         const draftedMemIds = getDraftMembersForSquad(currentProgram.id, window.currentActiveSquad);
         selectedMemberIds.clear();
-        if (draftedMemIds && draftedMemIds.length > 0) {
+        if (hasExplicitDraft) {
             draftedMemIds.forEach(id => selectedMemberIds.add(String(id)));
         } else {
-            // Auto-select members undergoing revision for this programme so leader can easily resubmit or swap (first time visiting)
+            // Auto-select members undergoing revision for this programme only on first visit (when no explicit draft exists)
             const revRegs = (lAllRegistrations || []).filter(r =>
                 String(r.program_id) === String(currentProgram.id) &&
                 r.status === 'revision_requested' &&
@@ -6279,7 +6320,7 @@ window.handleSwitchSquad = function(squadCode) {
     selectedMemberIds.clear();
     const members = getDraftMembersForSquad(currentProgram.id, window.currentActiveSquad);
     members.forEach(id => selectedMemberIds.add(String(id)));
-    window.handleProgramSelect(currentProgram);
+    window.handleProgramSelect(currentProgram, { preserveSquad: true, preserveScroll: true });
 };
 
 window.handleAddSquad = function(progId) {
@@ -6325,7 +6366,7 @@ window.toggleSubmissionRevisionEditor = function(showEdit) {
 
     if (currentProgram) {
 
-        window.handleProgramSelect(currentProgram);
+        window.handleProgramSelect(currentProgram, { preserveSquad: true, preserveScroll: true });
 
     }
 
