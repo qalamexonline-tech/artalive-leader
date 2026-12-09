@@ -3392,36 +3392,45 @@ const FestDB = {
                 throw new Error('Selected programmes or candidates are outdated or no longer exist in the database. Please refresh or click Sync from Cloud.');
             }
 
-            // Preserve existing lot_code for unchanged squad assignments and inherit squad lot_code for newly added squadmates
+            // Preserve existing id/status/lot_code so existing rows update in-place (avoiding INSERT trigger collisions on ON CONFLICT)
             const existingByProgMem = new Map();
             const squadLotByKey = new Map();
             const uniqueProgIds = Array.from(new Set(validEntries.map(e => e.programId)));
             if (uniqueProgIds.length > 0) {
                 try {
                     const hasSquadCol = this._hasSquadCodeColumn !== false;
-                    let exRes = await supabaseClient
-                        .from('program_registrations')
-                        .select(hasSquadCol ? 'program_id, member_id, lot_code, squad_code, members(team_id)' : 'program_id, member_id, lot_code, members(team_id)')
-                        .in('program_id', uniqueProgIds);
-                    if (exRes.error && (exRes.error.code === '42703' || (exRes.error.message && exRes.error.message.includes('squad_code')))) {
-                        this._hasSquadCodeColumn = false;
-                        exRes = await supabaseClient
+                    const PROG_CHUNK = 50;
+                    for (let i = 0; i < uniqueProgIds.length; i += PROG_CHUNK) {
+                        const progChunk = uniqueProgIds.slice(i, i + PROG_CHUNK);
+                        let exRes = await supabaseClient
                             .from('program_registrations')
-                            .select('program_id, member_id, lot_code, members(team_id)')
-                            .in('program_id', uniqueProgIds);
-                    }
-                    if (!exRes.error && Array.isArray(exRes.data)) {
-                        const existingSquadMap = this.getSquadsMap();
-                        exRes.data.forEach(r => {
-                            const sq = String(r.squad_code || existingSquadMap[`${r.program_id}_${r.member_id}`] || '1');
-                            const lot = (r.lot_code || '').trim();
-                            existingByProgMem.set(`${r.program_id}_${r.member_id}`, { lot_code: lot, squad_code: sq });
-                            const tid = (r.members && r.members.team_id) ? String(r.members.team_id) : memberTeamMap.get(String(r.member_id));
-                            if (lot && tid) {
-                                const sqKey = `${r.program_id}_${tid}_${sq}`;
-                                if (!squadLotByKey.has(sqKey)) squadLotByKey.set(sqKey, lot);
-                            }
-                        });
+                            .select(hasSquadCol ? 'id, program_id, member_id, status, lot_code, squad_code, members(team_id)' : 'id, program_id, member_id, status, lot_code, members(team_id)')
+                            .in('program_id', progChunk);
+                        if (exRes.error && (exRes.error.code === '42703' || (exRes.error.message && exRes.error.message.includes('squad_code')))) {
+                            this._hasSquadCodeColumn = false;
+                            exRes = await supabaseClient
+                                .from('program_registrations')
+                                .select('id, program_id, member_id, status, lot_code, members(team_id)')
+                                .in('program_id', progChunk);
+                        }
+                        if (!exRes.error && Array.isArray(exRes.data)) {
+                            const existingSquadMap = this.getSquadsMap();
+                            exRes.data.forEach(r => {
+                                const sq = String(r.squad_code || existingSquadMap[`${r.program_id}_${r.member_id}`] || '1');
+                                const lot = (r.lot_code || '').trim();
+                                existingByProgMem.set(`${r.program_id}_${r.member_id}`, {
+                                    id: r.id,
+                                    status: r.status || 'pending',
+                                    lot_code: lot,
+                                    squad_code: sq
+                                });
+                                const tid = (r.members && r.members.team_id) ? String(r.members.team_id) : memberTeamMap.get(String(r.member_id));
+                                if (lot && tid) {
+                                    const sqKey = `${r.program_id}_${tid}_${sq}`;
+                                    if (!squadLotByKey.has(sqKey)) squadLotByKey.set(sqKey, lot);
+                                }
+                            });
+                        }
                     }
                 } catch (_) {}
             }
@@ -3443,7 +3452,7 @@ const FestDB = {
                 return '';
             };
 
-            const buildRecords = (includeSquadCol) => validEntries.map(e => {
+            const buildRecord = (e, includeSquadCol) => {
                 const row = {
                     program_id: e.programId,
                     member_id: e.memberId,
@@ -3455,25 +3464,76 @@ const FestDB = {
                     row.squad_code = String(e.squadCode || e.squad_code || '1');
                 }
                 return row;
+            };
+
+            const updateTargets = [];
+            const insertTargets = [];
+            validEntries.forEach(e => {
+                const existing = existingByProgMem.get(`${e.programId}_${e.memberId}`);
+                if (existing && existing.id) {
+                    updateTargets.push({ entry: e, existingId: existing.id });
+                } else {
+                    insertTargets.push(e);
+                }
             });
 
-            const hasSquadCol = this._hasSquadCodeColumn !== false;
-            let { data: upsertData, error } = await supabaseClient
-                .from('program_registrations')
-                .upsert(buildRecords(hasSquadCol), { onConflict: 'program_id,member_id' })
-                .select();
+            let upsertData = [];
 
-            if (error && (error.code === '42703' || (error.message && error.message.includes('squad_code')))) {
-                console.warn("Supabase program_registrations table missing squad_code column. Retrying upsert without it:", error.message);
-                this._hasSquadCodeColumn = false;
-                const retry = await supabaseClient
-                    .from('program_registrations')
-                    .upsert(buildRecords(false), { onConflict: 'program_id,member_id' })
-                    .select();
-                upsertData = retry.data;
-                error = retry.error;
+            // 1) Update existing registrations directly by id so Postgres fires UPDATE (not INSERT)
+            if (updateTargets.length > 0) {
+                const UPDATE_BATCH = 20;
+                for (let i = 0; i < updateTargets.length; i += UPDATE_BATCH) {
+                    const chunk = updateTargets.slice(i, i + UPDATE_BATCH);
+                    const updatedChunk = await Promise.all(chunk.map(async ({ entry: e, existingId }) => {
+                        const includeSq = this._hasSquadCodeColumn !== false;
+                        const payload = {
+                            status: 'confirmed',
+                            lot_code: resolveEntryLotCode(e),
+                            updated_at: now
+                        };
+                        if (includeSq) {
+                            payload.squad_code = String(e.squadCode || e.squad_code || '1');
+                        }
+                        let upd = await supabaseClient
+                            .from('program_registrations')
+                            .update(payload)
+                            .eq('id', existingId)
+                            .select();
+                        if (upd.error && (upd.error.code === '42703' || (upd.error.message && upd.error.message.includes('squad_code')))) {
+                            this._hasSquadCodeColumn = false;
+                            delete payload.squad_code;
+                            upd = await supabaseClient
+                                .from('program_registrations')
+                                .update(payload)
+                                .eq('id', existingId)
+                                .select();
+                        }
+                        if (upd.error) throw upd.error;
+                        return Array.isArray(upd.data) && upd.data[0] ? upd.data[0] : { id: existingId, ...payload, program_id: e.programId, member_id: e.memberId };
+                    }));
+                    upsertData = upsertData.concat(updatedChunk);
+                }
             }
-            if (error) throw error;
+
+            // 2) Insert/upsert only brand-new (program_id, member_id) rows
+            if (insertTargets.length > 0) {
+                const hasSquadCol = this._hasSquadCodeColumn !== false;
+                let insRes = await supabaseClient
+                    .from('program_registrations')
+                    .upsert(insertTargets.map(e => buildRecord(e, hasSquadCol)), { onConflict: 'program_id,member_id' })
+                    .select();
+
+                if (insRes.error && (insRes.error.code === '42703' || (insRes.error.message && insRes.error.message.includes('squad_code')))) {
+                    console.warn("Supabase program_registrations table missing squad_code column. Retrying upsert without it:", insRes.error.message);
+                    this._hasSquadCodeColumn = false;
+                    insRes = await supabaseClient
+                        .from('program_registrations')
+                        .upsert(insertTargets.map(e => buildRecord(e, false)), { onConflict: 'program_id,member_id' })
+                        .select();
+                }
+                if (insRes.error) throw insRes.error;
+                if (Array.isArray(insRes.data)) upsertData = upsertData.concat(insRes.data);
+            }
 
             const squadsMap = this.getSquadsMap();
             (upsertData || []).forEach(r => {
