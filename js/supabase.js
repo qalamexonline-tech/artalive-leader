@@ -3159,6 +3159,10 @@ const FestDB = {
         return true;
     },
 
+    async getAllRegistrations(programId = null) {
+        return this.getRegistrations(programId);
+    },
+
     // --- Registrations (Applications & Lot System) ---
     async getRegistrations(programId = null) {
         if (supabaseClient) {
@@ -3592,29 +3596,37 @@ const FestDB = {
     },
 
     async setRegistrationsStatusBatch(regIds, status) {
-        if (!regIds || regIds.length === 0) return [];
-        let result = true;
+        const cleanIds = Array.from(new Set((Array.isArray(regIds) ? regIds : []).filter(Boolean).map(String)));
+        if (cleanIds.length === 0) return [];
+        const CHUNK_SIZE = 50;
+        let result = [];
         if (supabaseClient) {
-            const { data, error } = await supabaseClient
-                .from('program_registrations')
-                .update({ status })
-                .in('id', regIds)
-                .select();
-            if (error) throw error;
-            result = data;
+            for (let i = 0; i < cleanIds.length; i += CHUNK_SIZE) {
+                const chunk = cleanIds.slice(i, i + CHUNK_SIZE);
+                const { data, error } = await supabaseClient
+                    .from('program_registrations')
+                    .update({ status })
+                    .in('id', chunk)
+                    .select();
+                if (error) throw error;
+                if (Array.isArray(data)) result = result.concat(data);
+            }
         } else {
             const db = getMockDb();
-            const idSet = new Set(regIds);
+            const idSet = new Set(cleanIds);
             (db.program_registrations || []).forEach(r => {
-                if (idSet.has(r.id)) r.status = status;
+                if (idSet.has(String(r.id))) {
+                    r.status = status;
+                    result.push(r);
+                }
             });
             saveMockDb(db);
         }
 
         // Instant cross-device real-time broadcast to Admin, Leaders, and Judges
         if (typeof this.broadcastRealtime === 'function') {
-            this.broadcastRealtime('REGISTRATION_STATUS_CHANGED', { regIds, status });
-            this.broadcastRealtime('REGISTRATIONS_BATCH_SUBMITTED', { status, count: regIds.length });
+            this.broadcastRealtime('REGISTRATION_STATUS_CHANGED', { regIds: cleanIds, status });
+            this.broadcastRealtime('REGISTRATIONS_BATCH_SUBMITTED', { status, count: cleanIds.length });
         }
         return result;
     },
@@ -3623,14 +3635,18 @@ const FestDB = {
         const cleanIds = Array.from(new Set((Array.isArray(regIds) ? regIds : []).filter(Boolean).map(String)));
         if (cleanIds.length === 0) return [];
 
+        const CHUNK_SIZE = 50;
         let deletedMeta = [];
         if (supabaseClient) {
-            const { data: targetRows, error: fetchErr } = await supabaseClient
-                .from('program_registrations')
-                .select('id, program_id, member_id, programs(id, name, status, is_published, locked)')
-                .in('id', cleanIds);
-            if (fetchErr) throw fetchErr;
-            deletedMeta = targetRows || [];
+            for (let i = 0; i < cleanIds.length; i += CHUNK_SIZE) {
+                const chunk = cleanIds.slice(i, i + CHUNK_SIZE);
+                const { data: targetRows, error: fetchErr } = await supabaseClient
+                    .from('program_registrations')
+                    .select('id, program_id, member_id, programs(id, name, status, is_published, locked)')
+                    .in('id', chunk);
+                if (fetchErr) throw fetchErr;
+                deletedMeta = deletedMeta.concat(targetRows || []);
+            }
 
             if (!allowLockedOverride) {
                 const lockedRow = deletedMeta.find(r => r.programs && this.isProgramLocked(r.programs));
@@ -3639,21 +3655,27 @@ const FestDB = {
                 }
             }
 
-            const { data: scoredRows } = await supabaseClient
-                .from('scores')
-                .select('registration_id, score_val')
-                .in('registration_id', cleanIds)
-                .not('score_val', 'is', null)
-                .limit(1);
-            if (scoredRows && scoredRows.length > 0) {
-                throw new Error('Cannot remove registration: Candidate already has recorded scores.');
+            for (let i = 0; i < cleanIds.length; i += CHUNK_SIZE) {
+                const chunk = cleanIds.slice(i, i + CHUNK_SIZE);
+                const { data: scoredRows } = await supabaseClient
+                    .from('scores')
+                    .select('registration_id, score_val')
+                    .in('registration_id', chunk)
+                    .not('score_val', 'is', null)
+                    .limit(1);
+                if (scoredRows && scoredRows.length > 0) {
+                    throw new Error('Cannot remove registration: Candidate already has recorded scores.');
+                }
             }
 
-            const { error: delErr } = await supabaseClient
-                .from('program_registrations')
-                .delete()
-                .in('id', cleanIds);
-            if (delErr) throw delErr;
+            for (let i = 0; i < cleanIds.length; i += CHUNK_SIZE) {
+                const chunk = cleanIds.slice(i, i + CHUNK_SIZE);
+                const { error: delErr } = await supabaseClient
+                    .from('program_registrations')
+                    .delete()
+                    .in('id', chunk);
+                if (delErr) throw delErr;
+            }
         } else {
             const db = getMockDb();
             const idSet = new Set(cleanIds);

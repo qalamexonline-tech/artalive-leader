@@ -2697,7 +2697,16 @@ async function confirmBatchSubmission() {
 
         console.error("Batch submission error:", err);
 
-        showToast("Error submitting master roster: " + err.message, 'error');
+        const errMsg = err?.message || 'Unknown submission error';
+        showToast("Error submitting master roster: " + errMsg, 'error');
+        if (typeof window.showLeaderAlert === 'function') {
+            window.showLeaderAlert({
+                type: 'danger',
+                title: 'Submission Blocked',
+                message: errMsg,
+                buttonText: 'OK'
+            });
+        }
 
     } finally {
 
@@ -6863,7 +6872,16 @@ window.submitProgramRevision = async function(programId) {
 
         console.error("Revision submission error:", err);
 
-        showToast("Error submitting revision: " + err.message, "error");
+        const errMsg = err?.message || 'Unknown revision error';
+        showToast("Error submitting revision: " + errMsg, "error");
+        if (typeof window.showLeaderAlert === 'function') {
+            window.showLeaderAlert({
+                type: 'danger',
+                title: 'Revision Submission Blocked',
+                message: errMsg,
+                buttonText: 'OK'
+            });
+        }
 
     } finally {
 
@@ -7024,7 +7042,16 @@ window.submitAllRevisionsBatch = async function() {
         await loadLeaderData(false);
     } catch (err) {
         console.error('Batch revision submission error:', err);
-        showToast('Error submitting revisions: ' + err.message, 'error');
+        const errMsg = err?.message || 'Unknown batch revision error';
+        showToast('Error submitting revisions: ' + errMsg, 'error');
+        if (typeof window.showLeaderAlert === 'function') {
+            window.showLeaderAlert({
+                type: 'danger',
+                title: 'Batch Revision Blocked',
+                message: errMsg,
+                buttonText: 'OK'
+            });
+        }
     } finally {
         if (btn) {
             btn.disabled = false;
