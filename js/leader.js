@@ -2607,7 +2607,11 @@ async function confirmBatchSubmission() {
 
                 }
 
-                return !entries.some(e => String(e.programId) === strProgId && String(e.memberId) === String(r.member_id));
+                return !entries.some(e =>
+                    String(e.programId) === strProgId &&
+                    String(e.memberId) === String(r.member_id) &&
+                    String(e.squadCode || '1') === String(r.squad_code || '1')
+                );
 
             });
 
@@ -2652,7 +2656,11 @@ async function confirmBatchSubmission() {
                         if (!lDraftModifiedProgIds.has(strProgId)) return false;
                         const prog = (lPrograms || []).find(p => String(p.id) === strProgId);
                         if (isProgramRegistrationLocked(prog)) return false;
-                        return !entries.some(e => String(e.programId) === strProgId && String(e.memberId) === String(r.member_id));
+                        return !entries.some(e =>
+                            String(e.programId) === strProgId &&
+                            String(e.memberId) === String(r.member_id) &&
+                            String(e.squadCode || '1') === String(r.squad_code || '1')
+                        );
                     })
                     .map(r => String(r.id))
                 : []
@@ -5990,6 +5998,10 @@ window.handleProgramSelect = function(prog, options = {}) {
     const isSameProg = !!(prog && prevProgId && prevProgId === String(prog.id));
     const prevSquad = String(window.currentActiveSquad || '1');
 
+    if (!isSameProg) {
+        window._isEditingRevision = false;
+    }
+
     if (!prog) {
 
         currentProgram = null;
@@ -6100,19 +6112,35 @@ window.handleProgramSelect = function(prog, options = {}) {
             draftedMemIds.forEach(id => selectedMemberIds.add(String(id)));
         } else {
             // Auto-select existing team candidates for revision programmes on first visit (keep both revision_requested and already-confirmed teammates)
-            const myProgTeamRegs = (lAllRegistrations || []).filter(r =>
+            const allProgTeamRegs = (lAllRegistrations || []).filter(r =>
                 String(r.program_id) === String(currentProgram.id) &&
                 r.status !== 'cancelled' &&
-                lTeamMembers.some(m => String(m.id) === String(r.member_id)) &&
-                (maxSquads <= 1 || String(r.squad_code || '1') === String(window.currentActiveSquad))
+                lTeamMembers.some(m => String(m.id) === String(r.member_id))
             );
-            const hasAnyRev = myProgTeamRegs.some(r => r.status === 'revision_requested');
+            const hasAnyRev = allProgTeamRegs.some(r => r.status === 'revision_requested');
             if (hasAnyRev) {
-                myProgTeamRegs.forEach(r => selectedMemberIds.add(String(r.member_id)));
-            }
-            if (selectedMemberIds.size > 0) {
-                setDraftMembersForSquad(currentProgram.id, window.currentActiveSquad, Array.from(selectedMemberIds));
-                saveTeamDraft();
+                if (maxSquads > 1) {
+                    for (let sqNum = 1; sqNum <= maxSquads; sqNum++) {
+                        const sqStr = String(sqNum);
+                        if (!hasExplicitDraftForSquad(currentProgram.id, sqStr)) {
+                            const sqIds = allProgTeamRegs
+                                .filter(r => String(r.squad_code || '1') === sqStr)
+                                .map(r => String(r.member_id));
+                            if (sqIds.length > 0 || sqStr === String(window.currentActiveSquad)) {
+                                setDraftMembersForSquad(currentProgram.id, sqStr, sqIds);
+                            }
+                        }
+                    }
+                    getDraftMembersForSquad(currentProgram.id, window.currentActiveSquad).forEach(id => selectedMemberIds.add(String(id)));
+                } else {
+                    allProgTeamRegs.forEach(r => selectedMemberIds.add(String(r.member_id)));
+                    if (selectedMemberIds.size > 0) {
+                        setDraftMembersForSquad(currentProgram.id, window.currentActiveSquad, Array.from(selectedMemberIds));
+                    }
+                }
+                if (allProgTeamRegs.length > 0) {
+                    saveTeamDraft();
+                }
             }
         }
     }
@@ -6507,12 +6535,14 @@ function renderSquadSwitcherHtml(prog) {
 
     const maxEntries = prog.max_team_entries || prog.participants || 1;
 
+    const isFreezeLocked = (window.lSubmissionsOpen === false) && !window._isEditingRevision;
+
     let tabsHtml = sortedSquads.map(sqCode => {
         const isActive = String(window.currentActiveSquad) === String(sqCode);
         const count = (squadMap[sqCode] || []).length;
         const isExceeded = count > maxEntries;
         const isFull = count >= maxEntries;
-        const removeBtn = (sortedSquads.length > 1 && parseInt(sqCode, 10) > 1 && !isProgramRegistrationLocked(prog)) 
+        const removeBtn = (sortedSquads.length > 1 && parseInt(sqCode, 10) > 1 && !isProgramRegistrationLocked(prog) && !isFreezeLocked) 
             ? `<span onclick="handleRemoveSquad('${prog.id}', '${sqCode}'); event.stopPropagation();" title="Remove Squad ${sqCode}" style="margin-left:5px; cursor:pointer; font-size:13px; line-height:1; opacity:0.8;">&times;</span>` 
             : '';
         return `
@@ -6525,7 +6555,7 @@ function renderSquadSwitcherHtml(prog) {
         `;
     }).join('');
 
-    const canAddSquad = sortedSquads.length < maxSquads && !isProgramRegistrationLocked(prog);
+    const canAddSquad = sortedSquads.length < maxSquads && !isProgramRegistrationLocked(prog) && !isFreezeLocked;
     const addSquadBtn = canAddSquad ? `
         <button type="button" class="btn btn-xs btn-outline font-700" onclick="handleAddSquad('${prog.id}')" style="display:inline-flex; align-items:center; gap:4px; padding:4px 10px; border-radius:6px; font-size:11.5px; height:26px; border:1px dashed var(--brand-primary, #3b82f6); color:var(--brand-primary, #3b82f6); background:rgba(59,130,246,0.05); cursor:pointer;">
             <i class="fas fa-plus"></i> Add Squad (${sortedSquads.length + 1}/${maxSquads})
@@ -6559,6 +6589,10 @@ window.handleSwitchSquad = function(squadCode) {
 window.handleAddSquad = function(progId) {
     const prog = (lPrograms || []).find(p => String(p.id) === String(progId));
     if (!prog) return;
+    if (isProgramRegistrationLocked(prog) || (window.lSubmissionsOpen === false && !window._isEditingRevision)) {
+        showToast("Submissions are frozen. Open Revision Editor if unlocked for revision.", "warning");
+        return;
+    }
     const maxSquads = getProgramMaxSquads(prog);
     const rawDraft = lDraftRegistrations[prog.id];
     let squadMap = (rawDraft && typeof rawDraft === 'object' && !Array.isArray(rawDraft)) ? rawDraft : { "1": (Array.isArray(rawDraft) ? rawDraft : []) };
@@ -6582,6 +6616,11 @@ window.handleAddSquad = function(progId) {
 window.handleRemoveSquad = function(progId, squadCode) {
     if (String(squadCode) === '1') {
         showToast("Squad 1 cannot be removed.", "warning");
+        return;
+    }
+    const prog = (lPrograms || []).find(p => String(p.id) === String(progId));
+    if (isProgramRegistrationLocked(prog) || (window.lSubmissionsOpen === false && !window._isEditingRevision)) {
+        showToast("Submissions are frozen. Open Revision Editor if unlocked for revision.", "warning");
         return;
     }
     const rawDraft = lDraftRegistrations[progId];
@@ -6619,7 +6658,7 @@ window.submitProgramRevision = async function(programId) {
 
 
 
-    const prog = (lPrograms || []).find(p => p.id === programId);
+    const prog = (lPrograms || []).find(p => String(p.id) === String(programId));
 
     if (!prog) return;
 
@@ -6637,33 +6676,45 @@ window.submitProgramRevision = async function(programId) {
 
     const maxEntries = prog.max_team_entries || prog.group_members_limit || 1;
     const maxSquads = getProgramMaxSquads(prog);
-    const totalMax = maxEntries * maxSquads;
 
-    setDraftMembersForSquad(programId, window.currentActiveSquad || '1', Array.from(selectedMemberIds));
+    if (currentProgram && String(currentProgram.id) === String(programId)) {
+        setDraftMembersForSquad(programId, window.currentActiveSquad || '1', Array.from(selectedMemberIds));
+    }
     const revEntries = [];
-    const allSelectedIds = new Set();
+    const desiredSquadByMember = new Map();
 
     if (maxSquads > 1 && lDraftRegistrations[String(programId)] && typeof lDraftRegistrations[String(programId)] === 'object' && !Array.isArray(lDraftRegistrations[String(programId)])) {
-        for (const [sq, sqIds] of Object.entries(lDraftRegistrations[String(programId)])) {
-            const cleanSq = Array.isArray(sqIds) ? sqIds.map(String) : [];
+        const activeSquads = Object.entries(lDraftRegistrations[String(programId)])
+            .filter(([, sqIds]) => Array.isArray(sqIds) && sqIds.length > 0);
+        if (activeSquads.length > maxSquads) {
+            showToast(`Too many squads selected. Maximum allowed is ${maxSquads} squad(s).`, "warning");
+            return;
+        }
+        for (const [sq, sqIds] of activeSquads) {
+            const cleanSq = Array.from(new Set(sqIds.map(String)));
             if (cleanSq.length > maxEntries) {
                 showToast(`Too many candidates in Squad ${sq}. Maximum allowed is ${maxEntries}.`, "warning");
                 return;
             }
             cleanSq.forEach(memId => {
-                allSelectedIds.add(memId);
-                revEntries.push({ programId, memberId: memId, squadCode: String(sq) });
+                if (!desiredSquadByMember.has(memId)) {
+                    desiredSquadByMember.set(memId, String(sq));
+                    revEntries.push({ programId: prog.id, memberId: memId, squadCode: String(sq) });
+                }
             });
         }
     } else {
-        const selectedIds = Array.from(selectedMemberIds).map(String);
+        const rawFallback = (currentProgram && String(currentProgram.id) === String(programId))
+            ? Array.from(selectedMemberIds)
+            : getAllDraftMembersForProg(programId);
+        const selectedIds = Array.from(new Set(rawFallback.map(String)));
         if (selectedIds.length > maxEntries) {
             showToast(`Too many candidates selected. Maximum allowed is ${maxEntries}.`, "warning");
             return;
         }
         selectedIds.forEach(memId => {
-            allSelectedIds.add(memId);
-            revEntries.push({ programId, memberId: memId, squadCode: '1' });
+            desiredSquadByMember.set(memId, '1');
+            revEntries.push({ programId: prog.id, memberId: memId, squadCode: '1' });
         });
     }
 
@@ -6721,7 +6772,14 @@ window.submitProgramRevision = async function(programId) {
 
         );
 
-        const deselectedOldRegs = oldTeamProgRegs.filter(oldReg => !allSelectedIds.has(String(oldReg.member_id)));
+        // Remove deselected rows AND any rows whose squad changed (prevents DB squad-limit trigger collision when swapping squads)
+        const deselectedOldRegs = oldTeamProgRegs.filter(oldReg => {
+            const mId = String(oldReg.member_id);
+            if (!desiredSquadByMember.has(mId)) return true;
+            const oldSq = String(oldReg.squad_code || '1');
+            const targetSq = String(desiredSquadByMember.get(mId) || '1');
+            return oldSq !== targetSq;
+        });
         if (deselectedOldRegs.length > 0) {
             const remIds = deselectedOldRegs.map(r => r.id).filter(Boolean);
             if (typeof FestDB.deleteRegistrationsBatch === 'function') {
@@ -6925,9 +6983,14 @@ window.submitAllRevisionsBatch = async function() {
                     return;
                 }
 
-                const desiredMemSet = new Set(desiredPairs.map(e => String(e.memberId)));
+                const desiredSquadByMem = new Map(desiredPairs.map(e => [String(e.memberId), String(e.squadCode || '1')]));
                 freshTeamRevRegs
-                    .filter(r => String(r.program_id) === pid && !desiredMemSet.has(String(r.member_id)))
+                    .filter(r => {
+                        if (String(r.program_id) !== pid) return false;
+                        const mId = String(r.member_id);
+                        if (!desiredSquadByMem.has(mId)) return true;
+                        return String(r.squad_code || '1') !== desiredSquadByMem.get(mId);
+                    })
                     .forEach(r => { if (r.id) idsToDelete.push(r.id); });
                 entriesToUpsert.push(...desiredPairs);
             } else {
