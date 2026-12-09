@@ -560,11 +560,20 @@ let lDraftRegistrations = {}; // { [programId]: [memberId1, memberId2, ...] }
 
 let lDraftUserModified = false; // Safety flag: true only when user explicitly changed the draft
 
+let lDraftModifiedProgIds = new Set(); // Exact programme IDs explicitly modified in this local draft
+
 let lDraftLastSaved = null;
 
 let lDraftSubmitted = false;
 
 window.currentActiveSquad = '1';
+
+function markDraftProgramModified(progId) {
+    if (!progId) return;
+    lDraftUserModified = true;
+    lDraftSubmitted = false;
+    lDraftModifiedProgIds.add(String(progId));
+}
 
 function getProgramMaxSquads(prog) {
     if (!prog) return 1;
@@ -772,7 +781,27 @@ function loadTeamDraft(forceFromDb = false) {
 
     );
 
-
+    const buildCloudDraftMap = () => {
+        const cloudMap = {};
+        myTeamRegs.forEach(r => {
+            const pId = String(r.program_id);
+            const mId = String(r.member_id);
+            const prog = (lPrograms || []).find(p => String(p.id) === pId);
+            const maxSquads = getProgramMaxSquads(prog);
+            const sCode = String(r.squad_code || r._squadCode || '1');
+            if (maxSquads > 1) {
+                if (!cloudMap[pId] || typeof cloudMap[pId] !== 'object' || Array.isArray(cloudMap[pId])) {
+                    cloudMap[pId] = {};
+                }
+                if (!cloudMap[pId][sCode]) cloudMap[pId][sCode] = [];
+                if (!cloudMap[pId][sCode].includes(mId)) cloudMap[pId][sCode].push(mId);
+            } else {
+                if (!cloudMap[pId]) cloudMap[pId] = [];
+                if (!cloudMap[pId].includes(mId)) cloudMap[pId].push(mId);
+            }
+        });
+        return cloudMap;
+    };
 
     if (!forceFromDb) {
 
@@ -787,6 +816,8 @@ function loadTeamDraft(forceFromDb = false) {
                 if (parsed && typeof parsed === 'object') {
 
                     const entries = parsed.entries || {};
+                    const hasExplicitModIds = Array.isArray(parsed.modifiedProgIds);
+                    const savedModSet = new Set(hasExplicitModIds ? parsed.modifiedProgIds.map(String) : []);
 
                     let localCount = 0;
                     Object.values(entries).forEach(val => {
@@ -801,28 +832,36 @@ function loadTeamDraft(forceFromDb = false) {
                     // Cross-device sync check:
                     // 1. If the stored draft has no unsaved edits (!userModified or already isSubmitted),
                     //    always sync authoritatively from the central database so deletions/edits on other devices appear cleanly.
-                    // 2. Even if userModified is true, if the cloud has newer registration updates than this draft's lastSaved,
-                    //    prefer authoritative cloud data so stale local drafts never resurrect deleted entries.
+                    // 2. For unsaved drafts with explicit modifiedProgIds, merge cloud programmes that were NOT edited locally
+                    //    so another device submitting Junior/Senior never gets wiped by this device's partial draft.
+                    // 3. For legacy drafts without modifiedProgIds, if cloud has newer updates, prefer authoritative cloud data.
                     const latestCloudTs = myTeamRegs.reduce((maxTs, r) => {
                         const t = new Date(r.updated_at || r.created_at || 0).getTime();
                         return (!isNaN(t) && t > maxTs) ? t : maxTs;
                     }, 0);
                     const draftSavedTs = Number(parsed.lastSaved) || 0;
                     const hasNewerCloudChanges = latestCloudTs > 0 && draftSavedTs > 0 && latestCloudTs > (draftSavedTs + 2000);
-                    const hasNoUnsavedEdits = !parsed.userModified || !!parsed.isSubmitted;
+                    const hasNoUnsavedEdits = !parsed.userModified || !!parsed.isSubmitted || (hasExplicitModIds && savedModSet.size === 0);
 
-                    if (hasNoUnsavedEdits || hasNewerCloudChanges || (!parsed.userModified && myTeamRegs.length > 0 && localCount < myTeamRegs.length)) {
+                    if (hasNoUnsavedEdits || (!hasExplicitModIds && hasNewerCloudChanges) || (!parsed.userModified && myTeamRegs.length > 0 && localCount < myTeamRegs.length)) {
                         console.log(`[SYNC] Syncing leader draft from authoritative cloud database (cloud=${myTeamRegs.length}, local=${localCount}, unsaved=${!!parsed.userModified}, newerCloud=${hasNewerCloudChanges}).`);
                     } else {
-                        lDraftRegistrations = {};
+                        // Start from authoritative cloud registrations, then overlay only explicitly modified local programmes
+                        lDraftRegistrations = buildCloudDraftMap();
+                        const nextModifiedSet = new Set();
                         let draftPurged = false;
+                        const validMemSet = (lTeamMembers && lTeamMembers.length > 0) ? new Set(lTeamMembers.map(m => String(m.id))) : null;
+
                         Object.entries(entries).forEach(([pid, val]) => {
-                            // Only restore programme IDs that actually exist in the active lPrograms array
-                            if (lPrograms && lPrograms.length > 0 && !(lPrograms || []).some(p => String(p.id) === String(pid))) {
+                            const strPid = String(pid);
+                            if (lPrograms && lPrograms.length > 0 && !(lPrograms || []).some(p => String(p.id) === strPid)) {
                                 draftPurged = true;
                                 return;
                             }
-                            const validMemSet = (lTeamMembers && lTeamMembers.length > 0) ? new Set(lTeamMembers.map(m => String(m.id))) : null;
+                            if (hasExplicitModIds && !savedModSet.has(strPid)) {
+                                // Untouched locally: keep authoritative cloud data
+                                return;
+                            }
 
                             if (Array.isArray(val)) {
                                 const beforeLen = val.length;
@@ -831,13 +870,22 @@ function loadTeamDraft(forceFromDb = false) {
                                     filteredIds = filteredIds.filter(mid => validMemSet.has(mid));
                                     if (filteredIds.length !== beforeLen) draftPurged = true;
                                 }
-                                // Preserve explicit [] so a deselected revision participant does not re-select
-                                if (filteredIds.length > 0 || beforeLen === 0) {
-                                    lDraftRegistrations[String(pid)] = Array.from(new Set(filteredIds));
+                                // Legacy drafts without modifiedProgIds must never use empty [] to wipe cloud entries
+                                if (!hasExplicitModIds && filteredIds.length === 0 && (lDraftRegistrations[strPid] || []).length > 0) {
+                                    return;
+                                }
+                                if (filteredIds.length > 0 || (hasExplicitModIds && savedModSet.has(strPid))) {
+                                    lDraftRegistrations[strPid] = Array.from(new Set(filteredIds));
+                                    if (hasExplicitModIds) {
+                                        nextModifiedSet.add(strPid);
+                                    } else {
+                                        const cloudArr = Array.isArray(lDraftRegistrations[strPid]) ? lDraftRegistrations[strPid] : [];
+                                        if (cloudArr.length === 0) nextModifiedSet.add(strPid);
+                                    }
                                 }
                             } else if (typeof val === 'object' && val !== null) {
                                 const squadObj = {};
-                                let hasAny = false;
+                                let nonEmptyCount = 0;
                                 Object.entries(val).forEach(([sCode, sIds]) => {
                                     if (!Array.isArray(sIds)) return;
                                     const beforeLen = sIds.length;
@@ -848,21 +896,27 @@ function loadTeamDraft(forceFromDb = false) {
                                     }
                                     if (filteredIds.length > 0 || beforeLen === 0) {
                                         squadObj[String(sCode)] = Array.from(new Set(filteredIds));
-                                        hasAny = true;
+                                        if (filteredIds.length > 0) nonEmptyCount++;
                                     }
                                 });
-                                if (hasAny) {
-                                    lDraftRegistrations[String(pid)] = squadObj;
+                                if (!hasExplicitModIds && nonEmptyCount === 0 && lDraftRegistrations[strPid]) {
+                                    return;
+                                }
+                                if (nonEmptyCount > 0 || (hasExplicitModIds && savedModSet.has(strPid))) {
+                                    lDraftRegistrations[strPid] = squadObj;
+                                    if (hasExplicitModIds) nextModifiedSet.add(strPid);
                                 }
                             }
                         });
+
+                        lDraftModifiedProgIds = nextModifiedSet;
                         if (draftPurged) {
                             saveTeamDraft();
                         }
 
                         lDraftLastSaved = parsed.lastSaved || null;
                         lDraftSubmitted = !!parsed.isSubmitted;
-                        lDraftUserModified = !!parsed.userModified;
+                        lDraftUserModified = lDraftModifiedProgIds.size > 0;
 
                         syncLockedProgramsToDraft();
                         updateDraftSaveTimeIndicator();
@@ -876,25 +930,9 @@ function loadTeamDraft(forceFromDb = false) {
     }
 
     // Default initialization or Cloud Sync: populate from DB registrations for this team
-    lDraftRegistrations = {};
+    lDraftRegistrations = buildCloudDraftMap();
     lDraftUserModified = false;
-    myTeamRegs.forEach(r => {
-        const pId = String(r.program_id);
-        const mId = String(r.member_id);
-        const prog = (lPrograms || []).find(p => String(p.id) === pId);
-        const maxSquads = getProgramMaxSquads(prog);
-        const sCode = String(r.squad_code || r._squadCode || '1');
-        if (maxSquads > 1) {
-            if (!lDraftRegistrations[pId] || typeof lDraftRegistrations[pId] !== 'object' || Array.isArray(lDraftRegistrations[pId])) {
-                lDraftRegistrations[pId] = {};
-            }
-            if (!lDraftRegistrations[pId][sCode]) lDraftRegistrations[pId][sCode] = [];
-            if (!lDraftRegistrations[pId][sCode].includes(mId)) lDraftRegistrations[pId][sCode].push(mId);
-        } else {
-            if (!lDraftRegistrations[pId]) lDraftRegistrations[pId] = [];
-            if (!lDraftRegistrations[pId].includes(mId)) lDraftRegistrations[pId].push(mId);
-        }
-    });
+    lDraftModifiedProgIds = new Set();
 
     syncLockedProgramsToDraft();
 
@@ -945,6 +983,8 @@ function saveTeamDraft() {
             isSubmitted: lDraftSubmitted,
 
             userModified: lDraftUserModified,
+
+            modifiedProgIds: Array.from(lDraftModifiedProgIds || []),
 
             entries: lDraftRegistrations
 
@@ -2326,14 +2366,17 @@ async function confirmBatchSubmission() {
 
     const entries = [];
     let purged = false;
+    let limitErrorMsg = null;
 
     Object.entries(lDraftRegistrations).forEach(([progId, memIds]) => {
+        if (limitErrorMsg) return;
 
         const prog = (lPrograms || []).find(p => String(p.id) === String(progId));
 
         // Auto-purge deleted programme IDs from local storage so they never trigger 23503 foreign key violation
         if (!prog) {
             delete lDraftRegistrations[progId];
+            lDraftModifiedProgIds.delete(String(progId));
             purged = true;
             return;
         }
@@ -2345,6 +2388,11 @@ async function confirmBatchSubmission() {
 
         }
 
+        const strProgId = String(prog.id);
+        const isProgModified = lDraftModifiedProgIds.has(strProgId);
+        const maxEntries = parseInt(prog.max_team_entries || prog.group_members_limit || 1, 10) || 1;
+        const maxSquads = getProgramMaxSquads(prog);
+
         if (Array.isArray(memIds)) {
             const validMemIds = [];
             memIds.forEach(memId => {
@@ -2354,14 +2402,22 @@ async function confirmBatchSubmission() {
                     purged = true;
                     return;
                 }
-                validMemIds.push(mem.id);
-                entries.push({ programId: prog.id, memberId: mem.id, squadCode: '1' });
+                if (!validMemIds.some(id => String(id) === String(mem.id))) {
+                    validMemIds.push(mem.id);
+                }
+            });
+            if (isProgModified && validMemIds.length > maxEntries) {
+                limitErrorMsg = `Too many candidates selected for [${prog.code || ''}] ${prog.name}: maximum ${maxEntries} allowed.`;
+                return;
+            }
+            validMemIds.forEach(mId => {
+                entries.push({ programId: prog.id, memberId: mId, squadCode: '1' });
             });
             lDraftRegistrations[progId] = validMemIds;
         } else if (typeof memIds === 'object' && memIds !== null) {
             const validSquadObj = {};
             Object.entries(memIds).forEach(([sCode, sMemIds]) => {
-                if (!Array.isArray(sMemIds)) return;
+                if (!Array.isArray(sMemIds) || limitErrorMsg) return;
                 const validIds = [];
                 sMemIds.forEach(memId => {
                     const mem = (lTeamMembers || []).find(m => String(m.id) === String(memId));
@@ -2369,15 +2425,34 @@ async function confirmBatchSubmission() {
                         purged = true;
                         return;
                     }
-                    validIds.push(mem.id);
-                    entries.push({ programId: prog.id, memberId: mem.id, squadCode: String(sCode) });
+                    if (!validIds.some(id => String(id) === String(mem.id))) {
+                        validIds.push(mem.id);
+                    }
                 });
-                if (validIds.length > 0) validSquadObj[String(sCode)] = validIds;
+                if (isProgModified && validIds.length > maxEntries) {
+                    limitErrorMsg = `Too many candidates in Squad ${sCode} for [${prog.code || ''}] ${prog.name}: maximum ${maxEntries} per squad.`;
+                    return;
+                }
+                if (validIds.length > 0) {
+                    validSquadObj[String(sCode)] = validIds;
+                    validIds.forEach(mId => {
+                        entries.push({ programId: prog.id, memberId: mId, squadCode: String(sCode) });
+                    });
+                }
             });
+            if (isProgModified && Object.keys(validSquadObj).length > maxSquads) {
+                limitErrorMsg = `Too many squads selected for [${prog.code || ''}] ${prog.name}: maximum ${maxSquads} squad(s) allowed.`;
+                return;
+            }
             lDraftRegistrations[progId] = validSquadObj;
         }
 
     });
+
+    if (limitErrorMsg) {
+        showToast(limitErrorMsg, "warning");
+        return;
+    }
 
     if (purged) {
         saveTeamDraft();
@@ -2392,7 +2467,7 @@ async function confirmBatchSubmission() {
         return false;
     });
 
-    if (!hasAnyDrafts && entries.length === 0) {
+    if (!hasAnyDrafts && entries.length === 0 && lDraftModifiedProgIds.size === 0) {
 
         showToast("Cannot submit: No candidates selected in draft.", "error");
 
@@ -2402,7 +2477,7 @@ async function confirmBatchSubmission() {
 
 
 
-    if (entries.length === 0) {
+    if (entries.length === 0 && lDraftModifiedProgIds.size === 0) {
 
         showToast("All assigned programmes are currently conducting or concluded. No open draft changes to submit.", "info");
 
@@ -2484,63 +2559,90 @@ async function confirmBatchSubmission() {
 
     try {
 
-        // Cancel old registrations that were removed in the draft, EXCEPT for locked programmes!
+        // Fetch fresh cloud registrations before diffing so another device's recent submission is never overwritten or missed
+        let freshAllRegs = lAllRegistrations || [];
+        if (typeof FestDB.getAllRegistrations === 'function') {
+            try {
+                const fetchedRegs = await FestDB.getAllRegistrations();
+                if (Array.isArray(fetchedRegs)) {
+                    freshAllRegs = fetchedRegs;
+                }
+            } catch (fetchErr) {
+                console.warn('[SAFETY] Fresh registration fetch failed, using cached registrations:', fetchErr);
+            }
+        }
 
-        // SAFETY GUARD: Only cancel deselected registrations if the leader explicitly modified the draft.
+        const freshTeamRegs = freshAllRegs.filter(r =>
+            r.status !== 'cancelled' &&
+            lTeamMembers.some(m => String(m.id) === String(r.member_id))
+        );
 
-        // If draft was auto-populated from DB (new device, cleared localStorage), do NOT cancel anything
+        // Remove deselected old registrations (delete cleanly instead of marking 'cancelled';
+        // ONLY for programmes explicitly edited in this session, NEVER for locked or untouched programmes).
+        if (lDraftUserModified && lDraftModifiedProgIds.size > 0) {
 
-        // to prevent accidental mass-deletion of all team registrations.
+            const deselectedOldRegs = freshTeamRegs.filter(r => {
 
-        if (lDraftUserModified) {
+                const strProgId = String(r.program_id);
 
-            const oldTeamRegs = (lAllRegistrations || []).filter(r => 
-
-                r.status !== 'cancelled' &&
-
-                lTeamMembers.some(m => String(m.id) === String(r.member_id))
-
-            );
-
-            const deselectedOldRegs = oldTeamRegs.filter(r => {
-
-                const prog = (lPrograms || []).find(p => String(p.id) === String(r.program_id));
-
-                if (isProgramRegistrationLocked(prog)) {
-
-                    // NEVER cancel registrations for live conducting or concluded programmes!
+                if (!lDraftModifiedProgIds.has(strProgId)) {
 
                     return false;
 
                 }
 
-                return !entries.some(e => String(e.programId) === String(r.program_id) && String(e.memberId) === String(r.member_id));
+                const prog = (lPrograms || []).find(p => String(p.id) === strProgId);
+
+                if (isProgramRegistrationLocked(prog)) {
+
+                    // NEVER remove registrations for live conducting or concluded programmes!
+
+                    return false;
+
+                }
+
+                return !entries.some(e => String(e.programId) === strProgId && String(e.memberId) === String(r.member_id));
 
             });
 
-            for (const rem of deselectedOldRegs) {
-
-                await FestDB.setRegistrationStatus(rem.id, 'cancelled');
-
+            if (deselectedOldRegs.length > 0) {
+                const remIds = deselectedOldRegs.map(r => r.id).filter(Boolean);
+                if (typeof FestDB.deleteRegistrationsBatch === 'function') {
+                    await FestDB.deleteRegistrationsBatch(remIds);
+                } else if (typeof FestDB.deleteRegistration === 'function') {
+                    for (const remId of remIds) {
+                        await FestDB.deleteRegistration(remId);
+                    }
+                }
             }
 
         } else {
 
-            console.log('[SAFETY] Skipping deselection cancellation — draft was auto-populated from DB, not user-modified.');
+            console.log('[SAFETY] Skipping deselection cleanup — no per-programme local edits recorded.');
 
         }
 
+        // Only submit programmes that were explicitly edited locally OR have no active cloud entries yet,
+        // so stale untouched programmes from one device never overwrite another device's recent changes.
+        const freshTeamProgIds = new Set(freshTeamRegs.map(r => String(r.program_id)));
+        const entriesToSubmit = entries.filter(e => {
+            const strProgId = String(e.programId);
+            return lDraftModifiedProgIds.has(strProgId) || !freshTeamProgIds.has(strProgId);
+        });
 
+        if (entriesToSubmit.length > 0) {
 
-        // Batch submit all entries to DB
+            await FestDB.batchSubmitTeamRegistrations(entriesToSubmit, session.teamId);
 
-        await FestDB.batchSubmitTeamRegistrations(entries, session.teamId);
+        }
 
 
 
         lDraftSubmitted = true;
 
         lDraftUserModified = false;
+
+        lDraftModifiedProgIds.clear();
 
         saveTeamDraft();
 
@@ -2955,7 +3057,7 @@ function hydrateLeaderCache() {
 
         // Immediate tab badges
 
-        const myTeamRegs = lAllRegistrations.filter(r => lTeamMembers.some(m => m.id === r.member_id));
+        const myTeamRegs = lAllRegistrations.filter(r => r.status !== 'cancelled' && lTeamMembers.some(m => m.id === r.member_id));
 
         const tabBadgeApps = document.getElementById('tabBadgeApplications');
 
@@ -3132,7 +3234,7 @@ async function initLeaderApp() {
 
             debouncedLeaderRefresh(false);
 
-        } else if (msg.event === 'REGISTRATION_STATUS_CHANGED' || msg.event === 'REGISTRATION_UPDATED' || msg.event === 'REGISTRATION_CANCELLED' || msg.event === 'REGISTRATION_RESTORED' || msg.event === 'REGISTRATIONS_BATCH_SUBMITTED') {
+        } else if (msg.event === 'REGISTRATION_STATUS_CHANGED' || msg.event === 'REGISTRATION_UPDATED' || msg.event === 'REGISTRATION_CANCELLED' || msg.event === 'REGISTRATION_RESTORED' || msg.event === 'REGISTRATION_DELETED' || msg.event === 'REGISTRATIONS_BATCH_SUBMITTED') {
 
             debouncedLeaderRefresh(false);
 
@@ -3400,6 +3502,9 @@ function logout() {
         selectedMemberIds.clear();
     }
     lDraftRegistrations = {};
+    lDraftUserModified = false;
+    lDraftModifiedProgIds = new Set();
+    lDraftSubmitted = false;
     lTeamMembers = [];
     lPrograms = [];
     lAllRegistrations = [];
@@ -6393,6 +6498,7 @@ window.handleAddSquad = function(progId) {
     }
     if (!squadMap[String(nextSquad)]) squadMap[String(nextSquad)] = [];
     lDraftRegistrations[prog.id] = squadMap;
+    markDraftProgramModified(prog.id);
     saveTeamDraft();
     window.handleSwitchSquad(String(nextSquad));
     showToast(`Squad ${nextSquad} unlocked! Select candidates for this squad.`, "info");
@@ -6407,6 +6513,7 @@ window.handleRemoveSquad = function(progId, squadCode) {
     if (rawDraft && typeof rawDraft === 'object' && !Array.isArray(rawDraft)) {
         delete rawDraft[String(squadCode)];
         lDraftRegistrations[progId] = rawDraft;
+        markDraftProgramModified(progId);
         saveTeamDraft();
         window.handleSwitchSquad('1');
         showToast(`Squad ${squadCode} removed.`, "info");
@@ -6516,9 +6623,20 @@ window.submitProgramRevision = async function(programId) {
 
     try {
 
-        // 1. Cancel previous team registrations for this event that were deselected
+        // 1. Fetch fresh registrations so edits on another device are still seen and cleanly cancelled
+        let sourceRegs = lAllRegistrations || [];
+        if (typeof FestDB.getAllRegistrations === 'function') {
+            try {
+                const fetchedRegs = await FestDB.getAllRegistrations();
+                if (Array.isArray(fetchedRegs)) sourceRegs = fetchedRegs;
+            } catch (fetchErr) {
+                console.warn('[SAFETY] Fresh revision fetch fallback to cache:', fetchErr);
+            }
+        }
 
-        const oldTeamProgRegs = (lAllRegistrations || []).filter(r => 
+        // Remove previous team registrations for this event that were deselected (never mark 'cancelled' from leader)
+
+        const oldTeamProgRegs = sourceRegs.filter(r =>
 
             String(r.program_id) === String(programId) &&
 
@@ -6528,14 +6646,16 @@ window.submitProgramRevision = async function(programId) {
 
         );
 
-        for (const oldReg of oldTeamProgRegs) {
-
-            if (!allSelectedIds.has(String(oldReg.member_id))) {
-
-                await FestDB.setRegistrationStatus(oldReg.id, 'cancelled');
-
+        const deselectedOldRegs = oldTeamProgRegs.filter(oldReg => !allSelectedIds.has(String(oldReg.member_id)));
+        if (deselectedOldRegs.length > 0) {
+            const remIds = deselectedOldRegs.map(r => r.id).filter(Boolean);
+            if (typeof FestDB.deleteRegistrationsBatch === 'function') {
+                await FestDB.deleteRegistrationsBatch(remIds);
+            } else if (typeof FestDB.deleteRegistration === 'function') {
+                for (const remId of remIds) {
+                    await FestDB.deleteRegistration(remId);
+                }
             }
-
         }
 
 
@@ -6555,30 +6675,22 @@ window.submitProgramRevision = async function(programId) {
         // 3. Preserve any unsaved local drafts on OTHER programmes while marking this revision programme synced
         const strSubmittedProgId = String(programId);
         let savedOtherDrafts = null;
-        if (lDraftRegistrations && lDraftUserModified) {
-            const myTeamMemberIds = new Set((lTeamMembers || []).map(m => String(m.id)));
-            const hasOtherUnsaved = Object.keys(lDraftRegistrations).some(pid => {
-                if (String(pid) === strSubmittedProgId) return false;
-                const draftIds = getAllDraftMembersForProg(pid).map(String).sort().join(',');
-                const cloudIds = Array.from(new Set(
-                    (lAllRegistrations || [])
-                        .filter(r => String(r.program_id) === String(pid) && r.status !== 'cancelled' && myTeamMemberIds.has(String(r.member_id)))
-                        .map(r => String(r.member_id))
-                )).sort().join(',');
-                return draftIds !== cloudIds;
-            });
-            if (hasOtherUnsaved) {
+        if (lDraftRegistrations && lDraftUserModified && lDraftModifiedProgIds.size > 0) {
+            const otherModifiedPids = Array.from(lDraftModifiedProgIds).filter(pid => String(pid) !== strSubmittedProgId);
+            if (otherModifiedPids.length > 0) {
                 savedOtherDrafts = {};
-                Object.entries(lDraftRegistrations).forEach(([pid, val]) => {
-                    if (String(pid) !== strSubmittedProgId) {
-                        savedOtherDrafts[pid] = JSON.parse(JSON.stringify(val));
+                otherModifiedPids.forEach(pid => {
+                    if (Object.prototype.hasOwnProperty.call(lDraftRegistrations, pid)) {
+                        savedOtherDrafts[pid] = JSON.parse(JSON.stringify(lDraftRegistrations[pid]));
                     }
                 });
+                if (Object.keys(savedOtherDrafts).length === 0) savedOtherDrafts = null;
             }
         }
 
         if (lDraftRegistrations) {
-            lDraftUserModified = !!savedOtherDrafts;
+            lDraftModifiedProgIds.delete(strSubmittedProgId);
+            lDraftUserModified = !!savedOtherDrafts && lDraftModifiedProgIds.size > 0;
             lDraftSubmitted = !savedOtherDrafts;
             saveTeamDraft();
         }
@@ -6606,8 +6718,9 @@ window.submitProgramRevision = async function(programId) {
         if (savedOtherDrafts) {
             Object.entries(savedOtherDrafts).forEach(([pid, val]) => {
                 lDraftRegistrations[pid] = val;
+                lDraftModifiedProgIds.add(String(pid));
             });
-            lDraftUserModified = true;
+            lDraftUserModified = lDraftModifiedProgIds.size > 0;
             lDraftSubmitted = false;
             saveTeamDraft();
             updateProgramDropdown();
@@ -7919,7 +8032,7 @@ function toggleCardSelection(rawMemberId) {
     strSelectedIds.forEach(id => selectedMemberIds.add(id));
 
     // Immediately synchronize to persistent draft
-    lDraftUserModified = true; // User explicitly changed selections
+    markDraftProgramModified(currentProgram.id); // Track exact programme modified in this session
     const progMaxSquads = getProgramMaxSquads(currentProgram);
     if (progMaxSquads > 1) {
         setDraftMembersForSquad(currentProgram.id, window.currentActiveSquad || '1', Array.from(selectedMemberIds));

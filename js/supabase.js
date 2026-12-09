@@ -3619,6 +3619,87 @@ const FestDB = {
         return result;
     },
 
+    async deleteRegistrationsBatch(regIds, allowLockedOverride = false) {
+        const cleanIds = Array.from(new Set((Array.isArray(regIds) ? regIds : []).filter(Boolean).map(String)));
+        if (cleanIds.length === 0) return [];
+
+        let deletedMeta = [];
+        if (supabaseClient) {
+            const { data: targetRows, error: fetchErr } = await supabaseClient
+                .from('program_registrations')
+                .select('id, program_id, member_id, programs(id, name, status, is_published, locked)')
+                .in('id', cleanIds);
+            if (fetchErr) throw fetchErr;
+            deletedMeta = targetRows || [];
+
+            if (!allowLockedOverride) {
+                const lockedRow = deletedMeta.find(r => r.programs && this.isProgramLocked(r.programs));
+                if (lockedRow) {
+                    throw new Error(`Cannot remove registration: Programme "${lockedRow.programs.name || 'Selected'}" is currently live on stage or already concluded.`);
+                }
+            }
+
+            const { data: scoredRows } = await supabaseClient
+                .from('scores')
+                .select('registration_id, score_val')
+                .in('registration_id', cleanIds)
+                .not('score_val', 'is', null)
+                .limit(1);
+            if (scoredRows && scoredRows.length > 0) {
+                throw new Error('Cannot remove registration: Candidate already has recorded scores.');
+            }
+
+            const { error: delErr } = await supabaseClient
+                .from('program_registrations')
+                .delete()
+                .in('id', cleanIds);
+            if (delErr) throw delErr;
+        } else {
+            const db = getMockDb();
+            const idSet = new Set(cleanIds);
+            deletedMeta = (db.program_registrations || []).filter(r => idSet.has(String(r.id)));
+            if (!allowLockedOverride) {
+                for (const r of deletedMeta) {
+                    const prog = (db.programs || []).find(p => String(p.id) === String(r.program_id));
+                    if (prog && this.isProgramLocked(prog)) {
+                        throw new Error(`Cannot remove registration: Programme "${prog.name || 'Selected'}" is currently live on stage or already concluded.`);
+                    }
+                }
+            }
+            const hasScores = (db.scores || []).some(s => idSet.has(String(s.registration_id)) && s.score_val !== null && s.score_val !== undefined);
+            if (hasScores) {
+                throw new Error('Cannot remove registration: Candidate already has recorded scores.');
+            }
+            db.program_registrations = (db.program_registrations || []).filter(r => !idSet.has(String(r.id)));
+            saveMockDb(db);
+        }
+
+        try {
+            const squadsMap = this.getSquadsMap();
+            let changed = false;
+            cleanIds.forEach(id => {
+                if (squadsMap[id]) { delete squadsMap[id]; changed = true; }
+            });
+            deletedMeta.forEach(r => {
+                const key = `${r.program_id}_${r.member_id}`;
+                if (squadsMap[key]) { delete squadsMap[key]; changed = true; }
+            });
+            if (changed) this.saveSquadsMap(squadsMap);
+        } catch (_) {}
+
+        if (typeof this.broadcastRealtime === 'function') {
+            this.broadcastRealtime('REGISTRATION_DELETED', { regIds: cleanIds });
+            this.broadcastRealtime('REGISTRATIONS_BATCH_SUBMITTED', { action: 'deleted', count: cleanIds.length });
+        }
+        return deletedMeta;
+    },
+
+    async deleteRegistration(regId, allowLockedOverride = false) {
+        if (!regId) return null;
+        const res = await this.deleteRegistrationsBatch([regId], allowLockedOverride);
+        return res[0] || null;
+    },
+
     async updateLotCode(regId, lotCode) {
         const formatted = (lotCode || '').toUpperCase().trim();
         if (supabaseClient) {
