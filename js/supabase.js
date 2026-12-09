@@ -3399,21 +3399,26 @@ const FestDB = {
             if (uniqueProgIds.length > 0) {
                 try {
                     const hasSquadCol = this._hasSquadCodeColumn !== false;
-                    const PROG_CHUNK = 50;
+                    const PROG_CHUNK = 25;
+                    const PAGE_SIZE = 1000;
                     for (let i = 0; i < uniqueProgIds.length; i += PROG_CHUNK) {
                         const progChunk = uniqueProgIds.slice(i, i + PROG_CHUNK);
-                        let exRes = await supabaseClient
-                            .from('program_registrations')
-                            .select(hasSquadCol ? 'id, program_id, member_id, status, lot_code, squad_code, members(team_id)' : 'id, program_id, member_id, status, lot_code, members(team_id)')
-                            .in('program_id', progChunk);
-                        if (exRes.error && (exRes.error.code === '42703' || (exRes.error.message && exRes.error.message.includes('squad_code')))) {
-                            this._hasSquadCodeColumn = false;
-                            exRes = await supabaseClient
+                        let from = 0;
+                        while (true) {
+                            let exRes = await supabaseClient
                                 .from('program_registrations')
-                                .select('id, program_id, member_id, status, lot_code, members(team_id)')
-                                .in('program_id', progChunk);
-                        }
-                        if (!exRes.error && Array.isArray(exRes.data)) {
+                                .select(hasSquadCol ? 'id, program_id, member_id, status, lot_code, squad_code, members(team_id)' : 'id, program_id, member_id, status, lot_code, members(team_id)')
+                                .in('program_id', progChunk)
+                                .range(from, from + PAGE_SIZE - 1);
+                            if (exRes.error && (exRes.error.code === '42703' || (exRes.error.message && exRes.error.message.includes('squad_code')))) {
+                                this._hasSquadCodeColumn = false;
+                                exRes = await supabaseClient
+                                    .from('program_registrations')
+                                    .select('id, program_id, member_id, status, lot_code, members(team_id)')
+                                    .in('program_id', progChunk)
+                                    .range(from, from + PAGE_SIZE - 1);
+                            }
+                            if (exRes.error || !Array.isArray(exRes.data) || exRes.data.length === 0) break;
                             const existingSquadMap = this.getSquadsMap();
                             exRes.data.forEach(r => {
                                 const sq = String(r.squad_code || existingSquadMap[`${r.program_id}_${r.member_id}`] || '1');
@@ -3430,6 +3435,8 @@ const FestDB = {
                                     if (!squadLotByKey.has(sqKey)) squadLotByKey.set(sqKey, lot);
                                 }
                             });
+                            if (exRes.data.length < PAGE_SIZE) break;
+                            from += PAGE_SIZE;
                         }
                     }
                 } catch (_) {}
