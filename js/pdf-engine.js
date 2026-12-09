@@ -3015,6 +3015,396 @@ const PdfEngine = {
 
         this.attachFooter(doc, { title: 'Official Programme Schedule' });
         this.outputDoc(doc, `Art_Alive_Schedule_${filterType.replace('-', '')}.pdf`, options);
+    },
+
+    // Helper: Strip combining diacritics so built-in Helvetica never garbles Unicode like Ṭ, ṣ, ḥ, ā
+    toSafePdfText(str) {
+        if (str === null || str === undefined) return '';
+        return String(str)
+            .replace(/[\u1E6C]/g, 'T').replace(/[\u1E6D]/g, 't')
+            .replace(/[\u1E62]/g, 'S').replace(/[\u1E63]/g, 's')
+            .replace(/[\u1E24]/g, 'H').replace(/[\u1E25]/g, 'h')
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .replace(/[^\x20-\x7E\n]/g, '');
+    },
+
+    // Helper: Get sharpest brand logo + exact natural aspect ratio so PDF logo is never stretched
+    getBrandLogoInfo() {
+        if (typeof document !== 'undefined') {
+            const brandSelectors = [
+                'img[src*="art_alive_brand"]',
+                '#topbarBrandLogo',
+                '#adminBrandLogo',
+                '.sidebar__brand-clean-logo',
+                'img[src*="rectangle.png"]'
+            ];
+            for (const sel of brandSelectors) {
+                const img = document.querySelector(sel);
+                if (img && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0) {
+                    try {
+                        const canvas = document.createElement('canvas');
+                        canvas.width = img.naturalWidth;
+                        canvas.height = img.naturalHeight;
+                        const ctx = canvas.getContext('2d');
+                        ctx.drawImage(img, 0, 0);
+                        return {
+                            dataUrl: canvas.toDataURL('image/png'),
+                            aspect: img.naturalWidth / img.naturalHeight
+                        };
+                    } catch (_) {}
+                }
+            }
+        }
+        const fallback = this.getLogoDataUrl();
+        return fallback ? { dataUrl: fallback, aspect: 1027 / 220 } : null;
+    },
+
+    // Helper: Render Unicode-accurate text pill (e.g. Ṭayf, Reṣāna) onto a high-DPI PNG canvas
+    renderTeamBadgeDataUrl(teamName) {
+        if (typeof document === 'undefined' || !teamName) return null;
+        try {
+            const scale = 3;
+            const canvas = document.createElement('canvas');
+            const ctx = canvas.getContext('2d');
+            const fontSpec = `700 ${15 * scale}px "Outfit", "Plus Jakarta Sans", "Segoe UI", Arial, sans-serif`;
+            ctx.font = fontSpec;
+            const metrics = ctx.measureText(String(teamName));
+            const padX = 14 * scale;
+            const h = 28 * scale;
+            const w = Math.max(70 * scale, Math.ceil(metrics.width + padX * 2));
+            canvas.width = w;
+            canvas.height = h;
+            ctx.font = fontSpec;
+            // Warm pill background + subtle border
+            ctx.fillStyle = '#FDF2F2';
+            ctx.strokeStyle = '#E5B8B8';
+            ctx.lineWidth = 1.5 * scale;
+            const r = 7 * scale;
+            ctx.beginPath();
+            ctx.moveTo(r, 0); ctx.lineTo(w - r, 0); ctx.quadraticCurveTo(w, 0, w, r);
+            ctx.lineTo(w, h - r); ctx.quadraticCurveTo(w, h, w - r, h);
+            ctx.lineTo(r, h); ctx.quadraticCurveTo(0, h, 0, h - r);
+            ctx.lineTo(0, r); ctx.quadraticCurveTo(0, 0, r, 0);
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+
+            ctx.fillStyle = '#240E14';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(String(teamName), w / 2, h / 2 + 0.5 * scale);
+            return { dataUrl: canvas.toDataURL('image/png'), aspect: w / h };
+        } catch (_) {
+            return null;
+        }
+    },
+
+    // 7. OFFICIAL TEAM REGISTRATION SLIP (Clean Section-Grouped Verification Slip)
+    generateTeamRegistrationSlip(config = {}) {
+        if (!window.jspdf || !window.jspdf.jsPDF) {
+            if (typeof showToast === 'function') showToast('PDF library not loaded yet.', 'warning');
+            return false;
+        }
+        const { jsPDF } = window.jspdf;
+        const rawTeamName = config.teamName || 'Team';
+        const safeTeamName = this.toSafePdfText(rawTeamName) || 'Team';
+        const safeLeaderName = this.toSafePdfText(config.leaderName || 'Team Leader') || 'Team Leader';
+        const programs = Array.isArray(config.programs) ? config.programs : [];
+        const members = Array.isArray(config.members) ? config.members : [];
+        const rawRegs = Array.isArray(config.registrations) ? config.registrations : [];
+        const action = config.action || 'save';
+
+        // Strictly keep ONLY active (non-cancelled) registrations belonging to known team members
+        const memberMap = new Map(members.map(m => [String(m.id), m]));
+        const progById = new Map(programs.map(p => [String(p.id), p]));
+        const activeRegs = rawRegs.filter(r => r && r.status !== 'cancelled' && (memberMap.has(String(r.member_id)) || config.allowExternalMembers));
+
+        if (activeRegs.length === 0) {
+            if (typeof showToast === 'function') showToast(`No active registrations found for ${rawTeamName}.`, 'warning');
+            return true;
+        }
+
+        const resolveMaxSquads = (prog) => {
+            if (typeof config.getProgramMaxSquads === 'function') return config.getProgramMaxSquads(prog);
+            if (typeof RulesEngine !== 'undefined' && typeof RulesEngine.isGroup === 'function' && !RulesEngine.isGroup(prog)) return 1;
+            return Math.max(parseInt(prog.max_squads || 1, 10) || 1, 1);
+        };
+
+        // Group by (program_id, squad_code) when multi-squad, else by program_id; deduplicate members
+        const entryMap = new Map();
+        const uniqueMemberIds = new Set();
+        activeRegs.forEach(reg => {
+            const prog = progById.get(String(reg.program_id)) || { id: reg.program_id, code: '', name: 'Programme', section: 'General', type: 'Stage', max_team_entries: 1 };
+            const mem = memberMap.get(String(reg.member_id)) || { id: reg.member_id, name: 'Participant', chest_number: '-' };
+            const maxSquads = resolveMaxSquads(prog);
+            const squadCode = maxSquads > 1 ? String(reg.squad_code || reg._squadCode || '1') : '1';
+            const key = maxSquads > 1 ? `${prog.id}__sq_${squadCode}` : String(prog.id);
+
+            if (!entryMap.has(key)) {
+                entryMap.set(key, { prog, squadCode, maxSquads, members: [] });
+            }
+            const bucket = entryMap.get(key);
+            if (!bucket.members.some(m => String(m.id) === String(mem.id))) {
+                bucket.members.push(mem);
+            }
+            uniqueMemberIds.add(String(mem.id));
+        });
+
+        const getSectionBucket = (p) => {
+            const sec = String(p.section || '').toLowerCase();
+            const code = String(p.code || '').toUpperCase();
+            const isGrp = (typeof RulesEngine !== 'undefined' && typeof RulesEngine.isGroup === 'function')
+                ? RulesEngine.isGroup(p)
+                : (String(p.type || '').toLowerCase().includes('group') || String(p.category || '').toLowerCase().includes('group'));
+            if (sec.includes('junior') || sec.includes('core') || code.startsWith('J') || code.startsWith('C')) return 'Junior';
+            if (sec.includes('senior') || sec.includes('prime') || code.startsWith('S') || (code.startsWith('P') && !code.startsWith('PB'))) return 'Senior';
+            if (sec.includes('general') || sec.includes('public') || code.startsWith('G') || code.startsWith('PB') || isGrp) return 'General';
+            return 'Other';
+        };
+
+        const secOrder = { Junior: 1, Senior: 2, General: 3, Other: 4 };
+        const entries = Array.from(entryMap.values()).sort((a, b) => {
+            const sa = secOrder[getSectionBucket(a.prog)] || 9;
+            const sb = secOrder[getSectionBucket(b.prog)] || 9;
+            if (sa !== sb) return sa - sb;
+            const idxA = programs.findIndex(p => String(p.id) === String(a.prog.id));
+            const idxB = programs.findIndex(p => String(p.id) === String(b.prog.id));
+            if (idxA !== -1 && idxB !== -1 && idxA !== idxB) return idxA - idxB;
+            const codeCmp = String(a.prog.code || '').localeCompare(String(b.prog.code || ''), undefined, { numeric: true });
+            if (codeCmp !== 0) return codeCmp;
+            return parseInt(a.squadCode, 10) - parseInt(b.squadCode, 10);
+        });
+
+        const groupedSections = [
+            { key: 'Junior', label: 'JUNIOR SECTION', color: [180, 83, 9], bg: [254, 243, 199] },
+            { key: 'Senior', label: 'SENIOR SECTION', color: [109, 40, 217], bg: [237, 233, 254] },
+            { key: 'General', label: 'GENERAL & GROUP EVENTS', color: [15, 118, 110], bg: [204, 251, 241] },
+            { key: 'Other', label: 'OTHER PROGRAMMES', color: [71, 85, 105], bg: [241, 245, 249] }
+        ].map(s => ({
+            ...s,
+            items: entries.filter(e => getSectionBucket(e.prog) === s.key)
+        })).filter(s => s.items.length > 0);
+
+        const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+        const pageWidth = doc.internal.pageSize.width;
+        const pageHeight = doc.internal.pageSize.height;
+        const logoInfo = this.getBrandLogoInfo();
+        const teamBadge = this.renderTeamBadgeDataUrl(rawTeamName);
+        const exportTime = new Date().toLocaleString('en-GB', {
+            day: '2-digit', month: 'short', year: 'numeric',
+            hour: '2-digit', minute: '2-digit', hour12: true
+        });
+
+        const drawHeader = (isFirstPage) => {
+            doc.setFillColor(238, 37, 36);
+            doc.rect(0, 0, pageWidth, 3.2, 'F');
+            doc.setFillColor(245, 118, 31);
+            doc.rect(0, 3.2, pageWidth, 1.0, 'F');
+
+            if (logoInfo && logoInfo.dataUrl) {
+                try {
+                    const lh = isFirstPage ? 8.2 : 6.4;
+                    const lw = Math.min(54, lh * (logoInfo.aspect || 5));
+                    doc.addImage(logoInfo.dataUrl, 'PNG', 14, isFirstPage ? 6.5 : 6.2, lw, lh);
+                } catch (_) {}
+            } else {
+                doc.setFont('helvetica', 'bold');
+                doc.setFontSize(isFirstPage ? 12 : 10);
+                doc.setTextColor(238, 37, 36);
+                doc.text('ART ALIVE 2026', 14, 12);
+            }
+
+            if (teamBadge && teamBadge.dataUrl) {
+                try {
+                    const bh = isFirstPage ? 8.2 : 6.6;
+                    const bw = Math.min(48, bh * teamBadge.aspect);
+                    doc.addImage(teamBadge.dataUrl, 'PNG', pageWidth - 14 - bw, isFirstPage ? 6.2 : 5.8, bw, bh);
+                } catch (_) {}
+            } else {
+                doc.setFont('helvetica', 'bold');
+                doc.setFontSize(isFirstPage ? 11 : 9.5);
+                doc.setTextColor(36, 14, 20);
+                doc.text(safeTeamName, pageWidth - 14, 11.5, { align: 'right' });
+            }
+
+            if (isFirstPage) {
+                doc.setFont('helvetica', 'bold');
+                doc.setFontSize(12.5);
+                doc.setTextColor(36, 14, 20);
+                doc.text('OFFICIAL TEAM REGISTRATION SLIP', 14, 19.5);
+
+                // Clean 4-column summary card
+                const cardY = 22.5;
+                const cardH = 12.5;
+                doc.setFillColor(250, 248, 245);
+                doc.setDrawColor(226, 214, 206);
+                doc.setLineWidth(0.35);
+                doc.roundedRect(14, cardY, pageWidth - 28, cardH, 2, 2, 'FD');
+
+                const colW = (pageWidth - 28) / 4;
+                const drawMeta = (colIdx, label, val) => {
+                    const cx = 14 + colIdx * colW + 3.5;
+                    if (colIdx > 0) {
+                        doc.setDrawColor(234, 224, 216);
+                        doc.line(14 + colIdx * colW, cardY + 2.2, 14 + colIdx * colW, cardY + cardH - 2.2);
+                    }
+                    doc.setFont('helvetica', 'bold');
+                    doc.setFontSize(6.5);
+                    doc.setTextColor(140, 115, 123);
+                    doc.text(label, cx, cardY + 4.3);
+                    doc.setFont('helvetica', 'bold');
+                    doc.setFontSize(8.5);
+                    doc.setTextColor(36, 14, 20);
+                    doc.text(this.toSafePdfText(val), cx, cardY + 9.3, { maxWidth: colW - 6 });
+                };
+
+                const totalEvents = new Set(entries.map(e => String(e.prog.id))).size;
+                drawMeta(0, 'TEAM LEADER', safeLeaderName);
+                drawMeta(1, 'EVENTS REGISTERED', `${totalEvents} Programmes`);
+                drawMeta(2, 'CANDIDATE ENTRIES', `${activeRegs.length} Slots (${uniqueMemberIds.size} Students)`);
+                drawMeta(3, 'EXPORTED ON', exportTime);
+            } else {
+                doc.setFont('helvetica', 'bold');
+                doc.setFontSize(9.5);
+                doc.setTextColor(115, 84, 93);
+                doc.text(`OFFICIAL TEAM REGISTRATION SLIP  •  ${exportTime}`, 74, 10.8);
+                doc.setDrawColor(226, 214, 206);
+                doc.setLineWidth(0.35);
+                doc.line(14, 15.2, pageWidth - 14, 15.2);
+            }
+        };
+
+        drawHeader(true);
+        const drawnHeaderPages = new Set([1]);
+        let curY = 39;
+        let serialNo = 1;
+        let exceededCount = 0;
+
+        groupedSections.forEach(sec => {
+            if (curY > pageHeight - 36) {
+                doc.addPage();
+                const absPage = doc.internal.getNumberOfPages();
+                if (!drawnHeaderPages.has(absPage)) {
+                    drawnHeaderPages.add(absPage);
+                    drawHeader(false);
+                }
+                curY = 20;
+            }
+
+            // Section header banner
+            doc.setFillColor(sec.bg[0], sec.bg[1], sec.bg[2]);
+            doc.roundedRect(14, curY, pageWidth - 28, 6.8, 1.5, 1.5, 'F');
+            doc.setFont('helvetica', 'bold');
+            doc.setFontSize(8.5);
+            doc.setTextColor(sec.color[0], sec.color[1], sec.color[2]);
+            doc.text(`${sec.label}  (${sec.items.length} ${sec.items.length === 1 ? 'Entry' : 'Entries'})`, 17, curY + 4.6);
+            curY += 8.2;
+
+            const rows = sec.items.map(item => {
+                const p = item.prog;
+                const maxEntries = parseInt(p.max_team_entries || p.group_members_limit || 1, 10) || 1;
+                const isGrp = (typeof RulesEngine !== 'undefined' && typeof RulesEngine.isGroup === 'function')
+                    ? RulesEngine.isGroup(p)
+                    : (maxEntries > 1 && String(p.type || '').toLowerCase().includes('group'));
+                const formatTag = isGrp ? 'Group' : 'Solo';
+                const typeTag = p.type || 'Stage';
+                const squadNote = item.maxSquads > 1 ? ` · Squad ${item.squadCode}` : '';
+                const progLabel = `${this.toSafePdfText(p.name || 'Event')}\n${typeTag} · ${formatTag}${squadNote}`;
+
+                const sortedMembers = [...item.members].sort((a, b) =>
+                    String(a.chest_number || '').localeCompare(String(b.chest_number || ''), undefined, { numeric: true })
+                );
+                const candLines = sortedMembers.map(m => {
+                    const ch = (m.chest_number && String(m.chest_number).trim() && String(m.chest_number).trim() !== '—')
+                        ? String(m.chest_number).trim()
+                        : '—';
+                    return `${ch}   ${this.toSafePdfText(m.name || 'Candidate')}`;
+                }).join('\n');
+
+                const isOver = sortedMembers.length > maxEntries;
+                if (isOver) exceededCount++;
+                const slotsText = isOver ? `${sortedMembers.length}/${maxEntries} !` : `${sortedMembers.length}/${maxEntries}`;
+
+                return [String(serialNo++), this.toSafePdfText(p.code || '—'), progLabel, slotsText, candLines];
+            });
+
+            doc.autoTable({
+                startY: curY,
+                head: [['#', 'Code', 'Programme', 'Slots', 'Registered Candidate(s)']],
+                body: rows,
+                theme: 'grid',
+                margin: { top: 20, bottom: 20, left: 14, right: 14 },
+                styles: {
+                    font: 'helvetica',
+                    fontSize: 8.2,
+                    cellPadding: { top: 2.2, right: 2.5, bottom: 2.2, left: 2.5 },
+                    textColor: [36, 14, 20],
+                    lineColor: [228, 218, 212],
+                    lineWidth: 0.25,
+                    valign: 'middle'
+                },
+                headStyles: {
+                    fillColor: [74, 14, 27],
+                    textColor: [255, 255, 255],
+                    fontStyle: 'bold',
+                    fontSize: 8
+                },
+                alternateRowStyles: { fillColor: [252, 250, 247] },
+                columnStyles: {
+                    0: { cellWidth: 9, halign: 'center', fontStyle: 'bold', textColor: [115, 84, 93] },
+                    1: { cellWidth: 14, halign: 'center', fontStyle: 'bold' },
+                    2: { cellWidth: 62 },
+                    3: { cellWidth: 14, halign: 'center', fontStyle: 'bold' },
+                    4: { cellWidth: 83 }
+                },
+                didParseCell: (data) => {
+                    if (data.section === 'body' && data.column.index === 3) {
+                        const txt = String(data.cell.raw || '');
+                        if (txt.includes('!')) {
+                            data.cell.styles.fillColor = [254, 226, 226];
+                            data.cell.styles.textColor = [185, 28, 28];
+                        } else {
+                            data.cell.styles.textColor = [5, 150, 105];
+                        }
+                    }
+                    if (data.section === 'body' && data.column.index === 2) {
+                        data.cell.styles.fontStyle = 'bold';
+                    }
+                },
+                didDrawPage: () => {
+                    const absPage = doc.internal.getCurrentPageInfo().pageNumber;
+                    if (!drawnHeaderPages.has(absPage)) {
+                        drawnHeaderPages.add(absPage);
+                        drawHeader(false);
+                    }
+                }
+            });
+
+            curY = (doc.lastAutoTable ? doc.lastAutoTable.finalY : curY) + 6;
+        });
+
+        const totalPages = doc.internal.getNumberOfPages();
+        for (let p = 1; p <= totalPages; p++) {
+            doc.setPage(p);
+            doc.setDrawColor(226, 214, 206);
+            doc.setLineWidth(0.35);
+            doc.line(14, pageHeight - 16, pageWidth - 14, pageHeight - 16);
+            doc.setFont('helvetica', 'normal');
+            doc.setFontSize(7.5);
+            doc.setTextColor(115, 84, 93);
+            doc.text('Team Leader Signature: ______________________    Admin Verification: ______________________', 14, pageHeight - 11.5);
+            if (exceededCount > 0 && p === 1) {
+                doc.setTextColor(185, 28, 28);
+                doc.setFont('helvetica', 'bold');
+                doc.text(`Note: ${exceededCount} programme(s) marked "!" exceed slot limit.`, pageWidth - 14, pageHeight - 11.5, { align: 'right' });
+            }
+        }
+
+        this.attachFooter(doc, { leftText: `ART ALIVE 2026 • Official Registration Slip: ${safeTeamName}` });
+        const filename = `Team_Registration_Slip_${safeTeamName.replace(/[^a-zA-Z0-9_-]+/g, '_')}.pdf`;
+        this.outputDoc(doc, filename, { action });
+        return true;
     }
 };
 

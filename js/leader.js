@@ -9854,27 +9854,41 @@ window.handleSignOffRoster = async function() {
 
 window.exportTeamRegistrationSlip = function(action = 'save') {
 
-    const myTeamRegs = lAllRegistrations.filter(r => lTeamMembers.some(m => m.id === r.member_id));
+    const myTeamRegs = (lAllRegistrations || []).filter(r =>
+        r.status !== 'cancelled' &&
+        lTeamMembers.some(m => String(m.id) === String(r.member_id))
+    );
 
     if (myTeamRegs.length === 0) {
 
-        showToast('No applications registered yet to export.', 'warning');
+        showToast('No active registrations submitted yet to export.', 'warning');
 
         return;
 
     }
 
-
+    if (lDraftUserModified && typeof lDraftModifiedProgIds !== 'undefined' && lDraftModifiedProgIds.size > 0) {
+        showToast('Exporting officially saved registrations (submit draft changes to include newer edits).', 'info');
+    }
 
     const teamName = session.teamName || 'Team';
 
     const leaderName = session.leaderName || 'Leader';
 
-    const dateStr = new Date().toLocaleString();
+    if (typeof PdfEngine !== 'undefined' && typeof PdfEngine.generateTeamRegistrationSlip === 'function') {
+        const ok = PdfEngine.generateTeamRegistrationSlip({
+            teamName,
+            leaderName,
+            registrations: myTeamRegs,
+            programs: lPrograms || [],
+            members: lTeamMembers || [],
+            getProgramMaxSquads: (typeof getProgramMaxSquads === 'function') ? getProgramMaxSquads : null,
+            action
+        });
+        if (ok) return;
+    }
 
-
-
-    // Group registrations by programme
+    // Group active registrations by programme for HTML print fallback
 
     const progMap = new Map();
 
@@ -9883,6 +9897,8 @@ window.exportTeamRegistrationSlip = function(action = 'save') {
         const prog = lPrograms.find(p => String(p.id) === String(reg.program_id)) || {
 
             id: reg.program_id,
+
+            code: '',
 
             name: 'Event'
 
@@ -9897,8 +9913,6 @@ window.exportTeamRegistrationSlip = function(action = 'save') {
             chest_number: '—'
 
         };
-
-
 
         const key = prog.id || prog.name || 'unknown';
 
@@ -9918,10 +9932,6 @@ window.exportTeamRegistrationSlip = function(action = 'save') {
 
     });
 
-
-
-    // Sort programmes by syllabus sequence, code, or name
-
     const progList = Array.from(progMap.values()).sort((a, b) => {
 
         const idxA = lPrograms.findIndex(p => String(p.id) === String(a.prog.id));
@@ -9940,377 +9950,7 @@ window.exportTeamRegistrationSlip = function(action = 'save') {
 
     });
 
-
-
-    // Format item titles and participant lines: 1. Programme Name \n Participant (Chest No)
-
-    progList.forEach((item, idx) => {
-
-        const num = idx + 1;
-
-        item.title = `${num}. ${item.prog.name || 'Event'}`;
-
-
-
-        const memStrings = item.members.map(m => {
-
-            const name = m.name || 'Participant';
-
-            const chest = (m.chest_number && String(m.chest_number).trim() && String(m.chest_number).trim() !== '—')
-
-                ? ` (Chest: ${String(m.chest_number).trim()})`
-
-                : '';
-
-            return `${name}${chest}`;
-
-        });
-
-
-
-        item.memText = memStrings.length > 0 ? memStrings.join(', ') : '—';
-
-    });
-
-
-
-    if (window.jspdf && window.jspdf.jsPDF) {
-
-        try {
-
-            const { jsPDF } = window.jspdf;
-
-            const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
-
-
-
-            const drawPageHeader = () => {
-
-                // ART ALIVE 2026 Top Accent bar (Burgundy & Terracotta)
-
-                doc.setFillColor(238, 37, 36); // Burgundy Maroon
-
-                doc.rect(0, 0, 210, 3.5, 'F');
-
-                doc.setFillColor(245, 118, 31); // Terracotta accent
-
-                doc.rect(0, 3.5, 210, 1.2, 'F');
-
-
-
-                // Logo if available from PdfEngine
-
-                let startX = 14;
-
-                const logoDataUrl = (typeof PdfEngine !== 'undefined' && PdfEngine.getLogoDataUrl) ? PdfEngine.getLogoDataUrl() : null;
-
-                if (logoDataUrl) {
-
-                    try {
-
-                        doc.addImage(logoDataUrl, 'PNG', 14, 7, 44, 8.8);
-
-                        startX = 62;
-
-                    } catch(e) {}
-
-                }
-
-
-
-                // Main Title
-
-                doc.setFont('helvetica', 'bold');
-
-                doc.setFontSize(13);
-
-                doc.setTextColor(238, 37, 36);
-
-                doc.text('TEAM REGISTRATION SLIP', startX, 12);
-
-
-
-                // Team Name on right
-
-                doc.setFont('helvetica', 'bold');
-
-                doc.setFontSize(11);
-
-                doc.setTextColor(36, 14, 20);
-
-                doc.text(teamName, 196, 12, { align: 'right' });
-
-
-
-                // Subheader details
-
-                doc.setFont('helvetica', 'normal');
-
-                doc.setFontSize(8.5);
-
-                doc.setTextColor(115, 84, 93);
-
-                doc.text(`Leader: ${leaderName}   |   Programmes: ${progList.length}   |   Exported: ${dateStr}`, startX, 17.5);
-
-
-
-                // Thin divider line
-
-                doc.setDrawColor(226, 214, 206);
-
-                doc.setLineWidth(0.4);
-
-                doc.line(14, 21, 196, 21);
-
-            };
-
-
-
-            const useTwoCols = progList.length > 14;
-
-            const colWidth = useTwoCols ? 88 : 182;
-
-            const colX = useTwoCols ? [14, 108] : [14];
-
-            const startY = 27;
-
-            const maxY = 276;
-
-            const PAGE_LIMIT = 40;
-
-
-
-            const drawListItem = (x, y, item) => {
-
-                doc.setFont('helvetica', 'bold');
-
-                doc.setFontSize(9.5);
-
-                doc.setTextColor(36, 14, 20);
-
-                const titleLines = doc.splitTextToSize(item.title, colWidth);
-
-                let curY = y;
-
-                titleLines.forEach(l => {
-
-                    doc.text(l, x, curY);
-
-                    curY += 4;
-
-                });
-
-
-
-                doc.setFont('helvetica', 'normal');
-
-                doc.setFontSize(8.5);
-
-                doc.setTextColor(61, 35, 42);
-
-                const memLines = doc.splitTextToSize(item.memText, colWidth - 4);
-
-                memLines.forEach(l => {
-
-                    doc.text(l, x + 4, curY);
-
-                    curY += 3.8;
-
-                });
-
-
-
-                return curY + 2.5;
-
-            };
-
-
-
-            // Pre-calculate line heights for layout bounds
-
-            progList.forEach(item => {
-
-                doc.setFont('helvetica', 'bold');
-
-                doc.setFontSize(9.5);
-
-                const tLines = doc.splitTextToSize(item.title, colWidth);
-
-                doc.setFont('helvetica', 'normal');
-
-                doc.setFontSize(8.5);
-
-                const mLines = doc.splitTextToSize(item.memText, colWidth - 4);
-
-                item.calcHeight = (tLines.length * 4) + (mLines.length * 3.8) + 2.5;
-
-            });
-
-
-
-            // Initial page header
-
-            drawPageHeader();
-
-
-
-            if (!useTwoCols) {
-
-                // Single column layout
-
-                let curY = startY;
-
-                progList.forEach(item => {
-
-                    if (curY + item.calcHeight > maxY) {
-
-                        doc.addPage();
-
-                        drawPageHeader();
-
-                        curY = startY;
-
-                    }
-
-                    curY = drawListItem(colX[0], curY, item);
-
-                });
-
-            } else {
-
-                // Two column layout with page balancing
-
-                let itemIdx = 0;
-
-                while (itemIdx < progList.length) {
-
-                    if (itemIdx > 0) {
-
-                        doc.addPage();
-
-                        drawPageHeader();
-
-                    }
-
-                    const pageItems = progList.slice(itemIdx, itemIdx + PAGE_LIMIT);
-
-                    itemIdx += PAGE_LIMIT;
-
-
-
-                    const mid = Math.ceil(pageItems.length / 2);
-
-                    const col0 = pageItems.slice(0, mid);
-
-                    const col1 = pageItems.slice(mid);
-
-
-
-                    let y0 = startY;
-
-                    col0.forEach(item => {
-
-                        y0 = drawListItem(colX[0], y0, item);
-
-                    });
-
-
-
-                    let y1 = startY;
-
-                    col1.forEach(item => {
-
-                        y1 = drawListItem(colX[1], y1, item);
-
-                    });
-
-                }
-
-            }
-
-
-
-            // Stamp certification line and official protocol footer across all pages
-
-            const totalPages = doc.internal.getNumberOfPages();
-
-            for (let p = 1; p <= totalPages; p++) {
-
-                doc.setPage(p);
-
-                doc.setDrawColor(226, 214, 206);
-
-                doc.setLineWidth(0.4);
-
-                doc.line(14, 279, 196, 279);
-
-
-
-                doc.setFont('helvetica', 'normal');
-
-                doc.setFontSize(8);
-
-                doc.setTextColor(115, 84, 93);
-
-                doc.text('Team Leader Certification: ___________________________   Date: ________________', 14, 284);
-
-            }
-
-
-
-            if (typeof PdfEngine !== 'undefined' && typeof PdfEngine.attachFooter === 'function') {
-
-                PdfEngine.attachFooter(doc, { leftText: `ART ALIVE 2026 • Official Registration Slip: ${teamName}` });
-
-            } else {
-
-                for (let p = 1; p <= totalPages; p++) {
-
-                    doc.setPage(p);
-
-                    doc.setFontSize(8);
-
-                    doc.setTextColor(115, 84, 93);
-
-                    doc.text(`Page ${p} of ${totalPages}`, 196, 284, { align: 'right' });
-
-                }
-
-            }
-
-
-
-            const filename = `Team_Registration_Slip_${teamName.replace(/\s+/g, '_')}.pdf`;
-
-            if (typeof PdfEngine !== 'undefined' && PdfEngine.outputDoc) {
-
-                PdfEngine.outputDoc(doc, filename, { action: action });
-
-            } else if (action === 'print') {
-
-                doc.autoPrint();
-
-                window.open(doc.output('bloburl'), '_blank');
-
-            } else {
-
-                doc.save(filename);
-
-                showToast('Registration slip exported successfully!', 'success');
-
-            }
-
-            return;
-
-        } catch (e) {
-
-            console.warn('jsPDF export error, falling back to print:', e);
-
-        }
-
-    }
-
-
+    const dateStr = new Date().toLocaleString();
 
     // Clean HTML Fallback
 
@@ -10320,19 +9960,11 @@ window.exportTeamRegistrationSlip = function(action = 'save') {
 
     if (printWin) {
 
-        const listHtml = progList.map(item => `
-
-            <div style="margin-bottom: 9px; break-inside: avoid;">
-
-                <div style="font-weight: 700; font-size: 13px; color: #0f172a;">${esc(item.title)}</div>
-
-                <div style="font-size: 12px; color: #475569; padding-left: 14px; margin-top: 2px;">${esc(item.memText)}</div>
-
-            </div>
-
-        `).join('');
-
-
+        const rowsHtml = progList.map((item, i) => {
+            const p = item.prog;
+            const memLines = item.members.map(m => `${esc(m.chest_number || '—')} — ${esc(m.name || 'Candidate')}`).join('<br>');
+            return `<tr><td style="text-align:center;font-weight:700;">${i + 1}</td><td style="text-align:center;font-family:monospace;font-weight:700;">${esc(p.code || '—')}</td><td><strong>${esc(p.name || 'Event')}</strong><div style="font-size:11px;color:#64748b;">${esc(p.section || '')} · ${esc(p.type || 'Stage')}</div></td><td>${memLines}</td></tr>`;
+        }).join('');
 
         printWin.document.write(`
 
@@ -10352,17 +9984,25 @@ window.exportTeamRegistrationSlip = function(action = 'save') {
 
                     .header { border-bottom: 2px solid #EE2524; padding-bottom: 8px; margin-bottom: 14px; }
 
-                    .title-row { display: flex; justify-content: space-between; align-items: baseline; }
+                    .title-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 
-                    .title { font-size: 16px; font-weight: 800; color: #EE2524; }
+                    .brand-logo { height: 28px; width: auto; }
 
-                    .team-badge { font-weight: 700; font-size: 13px; color: #0f172a; }
+                    .title { font-size: 15px; font-weight: 800; color: #EE2524; margin-top: 4px; }
 
-                    .sub { font-size: 11px; color: #64748b; margin-top: 3px; }
+                    .team-badge { font-weight: 800; font-size: 14px; color: #240e14; background: #fdf2f2; border: 1px solid #e5b8b8; padding: 4px 12px; border-radius: 6px; }
 
-                    .list-container { display: ${progList.length > 14 ? 'grid' : 'block'}; grid-template-columns: 1fr 1fr; column-gap: 24px; row-gap: 4px; }
+                    .sub { font-size: 11px; color: #64748b; margin-top: 4px; }
 
-                    .footer { position: fixed; bottom: 10px; left: 14mm; right: 14mm; border-top: 1px solid #e2e8f0; padding-top: 8px; font-size: 11px; color: #64748b; display: flex; justify-content: space-between; }
+                    table { width: 100%; border-collapse: collapse; font-size: 12px; margin-bottom: 40px; }
+
+                    th { background: #4a0e1b; color: #fff; text-align: left; padding: 6px 8px; }
+
+                    td { border: 1px solid #e2d6ce; padding: 6px 8px; vertical-align: top; }
+
+                    tr:nth-child(even) td { background: #fcfaf7; }
+
+                    .footer { border-top: 1px solid #e2e8f0; padding-top: 8px; font-size: 11px; color: #64748b; }
 
                 </style>
 
@@ -10374,21 +10014,27 @@ window.exportTeamRegistrationSlip = function(action = 'save') {
 
                     <div class="title-row">
 
-                        <div class="title">ART ALIVE 2026 • TEAM REGISTRATION SLIP</div>
+                        <div>
+                            <img src="art_alive_brand.png" alt="Art Alive 2026" class="brand-logo" onerror="this.style.display='none'">
+                            <div class="title">OFFICIAL TEAM REGISTRATION SLIP</div>
+                        </div>
 
                         <div class="team-badge">${esc(teamName)}</div>
 
                     </div>
 
-                    <div class="sub">Leader: ${esc(leaderName)} &nbsp;|&nbsp; Programmes: ${progList.length} &nbsp;|&nbsp; Exported: ${esc(dateStr)}</div>
+                    <div class="sub">Leader: ${esc(leaderName)} &nbsp;|&nbsp; Programmes: ${progList.length} &nbsp;|&nbsp; Entries: ${myTeamRegs.length} &nbsp;|&nbsp; Exported: ${esc(dateStr)}</div>
 
                 </div>
 
-                <div class="list-container">${listHtml}</div>
+                <table>
+                    <thead><tr><th style="width:32px;text-align:center;">#</th><th style="width:52px;text-align:center;">Code</th><th>Programme</th><th>Registered Candidate(s)</th></tr></thead>
+                    <tbody>${rowsHtml}</tbody>
+                </table>
 
                 <div class="footer">
 
-                    <div>Team Leader Certification: ___________________________ &nbsp;&nbsp;&nbsp;&nbsp; Date: ____________</div>
+                    <div>Team Leader Signature: ___________________________ &nbsp;&nbsp;&nbsp;&nbsp; Admin Verification: ___________________________</div>
 
                 </div>
 
