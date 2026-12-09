@@ -3017,16 +3017,22 @@ const PdfEngine = {
         this.outputDoc(doc, `Art_Alive_Schedule_${filterType.replace('-', '')}.pdf`, options);
     },
 
-    // Helper: Strip combining diacritics so built-in Helvetica never garbles Unicode like Ṭ, ṣ, ḥ, ā
+    // Helper: Strip combining diacritics & map non-WinAnsi chars so built-in Helvetica never garbles Unicode like Ṭ, ṣ, ḥ, ā, ū, ī
     toSafePdfText(str) {
         if (str === null || str === undefined) return '';
         return String(str)
             .replace(/[\u1E6C]/g, 'T').replace(/[\u1E6D]/g, 't')
             .replace(/[\u1E62]/g, 'S').replace(/[\u1E63]/g, 's')
             .replace(/[\u1E24]/g, 'H').replace(/[\u1E25]/g, 'h')
+            .replace(/[\u1E0C]/g, 'D').replace(/[\u1E0D]/g, 'd')
+            .replace(/[\u1E92]/g, 'Z').replace(/[\u1E93]/g, 'z')
+            .replace(/[\u02BB\u02BC\u02BE\u02BF\u2018\u2019]/g, "'")
+            .replace(/[\u201C\u201D]/g, '"')
+            .replace(/[\u2013\u2014]/g, '-')
+            .replace(/\u2022/g, '\u00B7')
             .normalize('NFD')
             .replace(/[\u0300-\u036f]/g, '')
-            .replace(/[^\x20-\x7E\n]/g, '');
+            .replace(/[^\x09\x0A\x0D\x20-\x7E\u00A0\u00B0\u00B7]/g, '');
     },
 
     // Helper: Get sharpest brand logo + exact natural aspect ratio so PDF logo is never stretched
@@ -3414,6 +3420,55 @@ if (typeof window !== 'undefined') {
     Object.assign(PdfEngineWrapper, PdfEngine);
     PdfEngineWrapper.prototype = PdfEngine;
     window.PdfEngine = PdfEngineWrapper;
+
+    // Global jsPDF WinAnsi sanitizer: prevents Unicode team/candidate names (e.g. Ṭayf, Ḥeṣāfa, Ṣeyrūra, Reṣāna)
+    // from corrupting into garbled bytes (layf, $ecfa, beyrkra) in ANY PDF table or report across all portals.
+    (function installJsPdfSafeTextHook() {
+        const jsPDFCtor = (window.jspdf && window.jspdf.jsPDF) ? window.jspdf.jsPDF : window.jsPDF;
+        const api = jsPDFCtor && jsPDFCtor.API;
+        if (!api || api.__artAliveSafeTextInstalled) return;
+        api.__artAliveSafeTextInstalled = true;
+
+        const shouldSanitize = (doc) => {
+            try {
+                const f = (typeof doc.getFont === 'function') ? doc.getFont() : null;
+                const name = f && f.fontName ? String(f.fontName).toLowerCase() : 'helvetica';
+                return ['helvetica', 'times', 'courier', 'standard'].includes(name);
+            } catch (_) {
+                return true;
+            }
+        };
+        const cleanArg = (val) => {
+            if (typeof val === 'string') return PdfEngine.toSafePdfText(val);
+            if (Array.isArray(val)) return val.map(v => (typeof v === 'string' ? PdfEngine.toSafePdfText(v) : v));
+            return val;
+        };
+
+        if (typeof api.text === 'function') {
+            const origText = api.text;
+            api.text = function(text, ...rest) {
+                return origText.call(this, shouldSanitize(this) ? cleanArg(text) : text, ...rest);
+            };
+        }
+        if (typeof api.splitTextToSize === 'function') {
+            const origSplit = api.splitTextToSize;
+            api.splitTextToSize = function(text, maxlen, options) {
+                return origSplit.call(this, shouldSanitize(this) ? cleanArg(text) : text, maxlen, options);
+            };
+        }
+        if (typeof api.getTextWidth === 'function') {
+            const origWidth = api.getTextWidth;
+            api.getTextWidth = function(text) {
+                return origWidth.call(this, shouldSanitize(this) ? cleanArg(text) : text);
+            };
+        }
+        if (typeof api.getStringUnitWidth === 'function') {
+            const origUnitW = api.getStringUnitWidth;
+            api.getStringUnitWidth = function(text, options) {
+                return origUnitW.call(this, shouldSanitize(this) ? cleanArg(text) : text, options);
+            };
+        }
+    })();
 }
 
 
