@@ -2237,6 +2237,12 @@ function renderFullRosterAudit() {
             const draftedMembers = draftedIds.map(id => lTeamMembers.find(m => String(m.id) === String(id))).filter(Boolean);
 
             const isVacant = draftedMembers.length === 0;
+            const maxPerSquad = parseInt(p.max_team_entries || p.group_members_limit || 1, 10) || 1;
+            const totalMax = maxPerSquad * maxSquads;
+            const isExceeded = draftedMembers.length > totalMax;
+            const exceededPill = isExceeded
+                ? `<span class="badge badge-red fs-10 font-700 ml-1" style="background: rgba(239, 68, 68, 0.14); color: #dc2626; border: 1px solid rgba(239, 68, 68, 0.35); padding: 2px 7px;"><i class="fas fa-exclamation-triangle mr-1"></i>Exceeded (${draftedMembers.length}/${totalMax})</span>`
+                : '';
 
 
 
@@ -2296,11 +2302,11 @@ function renderFullRosterAudit() {
 
             return `
 
-                <tr style="${isVacant ? 'background: rgba(245, 158, 11, 0.025);' : ''}">
+                <tr style="${isExceeded ? 'background: rgba(239, 68, 68, 0.07);' : (isVacant ? 'background: rgba(245, 158, 11, 0.025);' : '')}">
 
                     <td><code class="font-mono font-700 text-blue">${escapeHtml(p.code || '—')}</code></td>
 
-                    <td><b><bdi dir="auto">${escapeHtml(p.name)}</bdi></b></td>
+                    <td><b><bdi dir="auto">${escapeHtml(p.name)}</bdi></b> ${exceededPill}</td>
 
                     <td><span class="badge badge-neutral fs-11">${escapeHtml(p.section || 'General')} · ${escapeHtml(p.type || 'Stage')}</span></td>
 
@@ -4942,9 +4948,16 @@ function matchesProgType(p, typeKey) {
 
 
 
+function renderExceededSlotBadge(count, max, labelPrefix = '', compact = false) {
+    const pad = compact ? '2px 7px' : '5px 12px';
+    const fs = compact ? 'fs-10' : 'fs-12';
+    const txt = compact ? `Exceeded (${count}/${max})` : `${labelPrefix}Limit Exceeded (${count}/${max})`;
+    return `<span class="badge badge-red ${fs} font-700" style="padding: ${pad}; background: rgba(239, 68, 68, 0.14); color: #dc2626; border: 1px solid rgba(239, 68, 68, 0.35); font-variant-numeric: tabular-nums;"><i class="fas fa-exclamation-triangle mr-1"></i>${txt}</span>`;
+}
+
 function getProgramTeamStatus(prog) {
 
-    if (!prog) return { status: 'vacant', existingCount: 0, maxEntries: 1, hasRevision: false };
+    if (!prog) return { status: 'vacant', existingCount: 0, maxEntries: 1, hasRevision: false, isExceeded: false };
 
     const maxEntries = prog.max_team_entries || prog.group_members_limit || 1;
     const maxSquads = getProgramMaxSquads(prog);
@@ -5016,6 +5029,8 @@ function getProgramTeamStatus(prog) {
 
     const isFull = teamCount >= totalMax;
 
+    const isExceeded = teamCount > totalMax;
+
     let status = 'vacant';
 
     if (hasRevision) status = 'revision';
@@ -5024,7 +5039,7 @@ function getProgramTeamStatus(prog) {
 
     else if (teamCount > 0) status = 'partial';
 
-    return { status, existingCount: teamCount, maxEntries: totalMax, perSquadMax: maxEntries, maxSquads, hasRevision, isFull, isPartial: (teamCount > 0 && !isFull) };
+    return { status, existingCount: teamCount, maxEntries: totalMax, perSquadMax: maxEntries, maxSquads, hasRevision, isFull, isExceeded, isPartial: (teamCount > 0 && !isFull) };
 
 }
 
@@ -5472,6 +5487,8 @@ window.renderProgDirectoryTable = function() {
 
         if (teamInfo.status === 'revision') statusBadge = '<span class="badge badge-amber fs-11">Revision Needed</span>';
 
+        else if (teamInfo.isExceeded) statusBadge = renderExceededSlotBadge(teamInfo.existingCount, teamInfo.maxEntries, '', true);
+
         else if (teamInfo.status === 'full') statusBadge = '<span class="badge badge-blue fs-11">Completed (' + teamInfo.existingCount + '/' + teamInfo.maxEntries + ')</span>';
 
 
@@ -5736,6 +5753,10 @@ function updateProgramDropdown() {
 
                         statusBadge = '<span class="badge badge-amber fs-10 font-700" style="padding: 2px 7px;"><i class="fas fa-edit mr-1"></i> Revision</span>';
 
+                    } else if (teamInfo.isExceeded) {
+
+                        statusBadge = renderExceededSlotBadge(teamInfo.existingCount, teamInfo.maxEntries, '', true);
+
                     } else if (teamInfo.isFull) {
 
                         statusBadge = `<span class="badge badge-green fs-10 font-700" style="padding: 2px 7px; background: rgba(16, 185, 129, 0.15); color: #059669; border: 1px solid rgba(16, 185, 129, 0.3);"><i class="fas fa-check mr-1"></i> Full (${teamInfo.existingCount}/${teamInfo.maxEntries})</span>`;
@@ -5755,6 +5776,10 @@ function updateProgramDropdown() {
                     if (teamInfo.status === 'revision') {
 
                         statusBadge = '<span class="badge badge-amber fs-10 font-700" style="padding: 2px 7px; background: #fef3c7; color: #b45309; border: 1px solid #fde68a;"><i class="fas fa-edit mr-1"></i> Revision</span>';
+
+                    } else if (teamInfo.isExceeded) {
+
+                        statusBadge = renderExceededSlotBadge(teamInfo.existingCount, teamInfo.maxEntries, '', true);
 
                     } else if (teamInfo.status === 'full') {
 
@@ -6149,6 +6174,10 @@ window.handleProgramSelect = function(prog, options = {}) {
 
             slotPill = `<span class="badge badge-amber fs-12 font-700" style="background:#fffbeb; color:#b45309; border:1px solid #fde68a; padding: 5px 12px;"><i class="fas fa-edit mr-1"></i> Revision Requested</span>`;
 
+        } else if (teamEntryCount > maxEntries) {
+
+            slotPill = renderExceededSlotBadge(teamEntryCount, maxEntries, '', false);
+
         } else if (isTeamFull) {
 
             slotPill = `<span class="badge badge-green fs-12 font-700" style="background: rgba(16, 185, 129, 0.15); color: #059669; border: 1px solid rgba(16, 185, 129, 0.3); padding: 5px 12px; font-variant-numeric: tabular-nums;"><i class="fas fa-check-circle mr-1"></i> Quota Complete (${teamEntryCount}/${maxEntries})</span>`;
@@ -6436,15 +6465,16 @@ function renderSquadSwitcherHtml(prog) {
     let tabsHtml = sortedSquads.map(sqCode => {
         const isActive = String(window.currentActiveSquad) === String(sqCode);
         const count = (squadMap[sqCode] || []).length;
+        const isExceeded = count > maxEntries;
         const isFull = count >= maxEntries;
         const removeBtn = (sortedSquads.length > 1 && parseInt(sqCode, 10) > 1 && !isProgramRegistrationLocked(prog)) 
             ? `<span onclick="handleRemoveSquad('${prog.id}', '${sqCode}'); event.stopPropagation();" title="Remove Squad ${sqCode}" style="margin-left:5px; cursor:pointer; font-size:13px; line-height:1; opacity:0.8;">&times;</span>` 
             : '';
         return `
-            <button type="button" class="squad-tab-btn ${isActive ? 'active' : ''}" onclick="handleSwitchSquad('${sqCode}')" style="display:inline-flex; align-items:center; gap:5px; padding:4px 10px; border-radius:6px; font-size:11.5px; font-weight:700; cursor:pointer; border:1px solid ${isActive ? 'var(--brand-primary, #3b82f6)' : 'var(--border, #cbd5e1)'}; background:${isActive ? 'var(--brand-primary, #3b82f6)' : 'var(--surface-2, #fff)'}; color:${isActive ? '#fff' : 'var(--text-1, #334155)'};">
+            <button type="button" class="squad-tab-btn ${isActive ? 'active' : ''}" onclick="handleSwitchSquad('${sqCode}')" style="display:inline-flex; align-items:center; gap:5px; padding:4px 10px; border-radius:6px; font-size:11.5px; font-weight:700; cursor:pointer; border:1px solid ${isExceeded ? '#dc2626' : (isActive ? 'var(--brand-primary, #3b82f6)' : 'var(--border, #cbd5e1)')}; background:${isActive ? (isExceeded ? '#dc2626' : 'var(--brand-primary, #3b82f6)') : 'var(--surface-2, #fff)'}; color:${isActive ? '#fff' : (isExceeded ? '#dc2626' : 'var(--text-1, #334155)')};">
                 <i class="fas fa-users" style="font-size:10px;"></i>
                 <span>Squad ${sqCode}</span>
-                <span class="badge ${isActive ? 'badge-white' : (isFull ? 'badge-green' : 'badge-neutral')}" style="padding:1px 6px; font-size:10px; border-radius:10px; ${isActive ? 'background:rgba(255,255,255,0.25); color:#fff;' : ''}">${count}/${maxEntries}</span>
+                <span class="badge ${isActive ? 'badge-white' : (isExceeded ? 'badge-red' : (isFull ? 'badge-green' : 'badge-neutral'))}" style="padding:1px 6px; font-size:10px; border-radius:10px; ${isActive ? 'background:rgba(255,255,255,0.25); color:#fff;' : (isExceeded ? 'background:rgba(239,68,68,0.14); color:#dc2626;' : '')}">${count}/${maxEntries}</span>
                 ${removeBtn}
             </button>
         `;
@@ -8088,6 +8118,8 @@ function updateDeskHeaderSlotPill() {
 
     if (hasRevisionRequested) {
         container.innerHTML = `<span class="badge badge-amber fs-12 font-700" style="background:#fffbeb; color:#b45309; border:1px solid #fde68a; padding: 5px 12px;"><i class="fas fa-edit mr-1"></i> Revision Requested</span>`;
+    } else if (count > maxEntries) {
+        container.innerHTML = renderExceededSlotBadge(count, maxEntries, squadPrefix, false);
     } else if (count >= maxEntries) {
         container.innerHTML = `<span class="badge badge-green fs-12 font-700" style="background: rgba(16, 185, 129, 0.15); color: #059669; border: 1px solid rgba(16, 185, 129, 0.3); padding: 5px 12px; font-variant-numeric: tabular-nums;"><i class="fas fa-check-circle mr-1"></i> ${squadPrefix}Quota Complete (${count}/${maxEntries})</span>`;
     } else if (count > 0) {
@@ -8108,9 +8140,23 @@ function updateSubmitBtnBadge() {
     const squadPrefix = progMaxSquads > 1 ? `Sq ${window.currentActiveSquad || '1'}: ` : '';
 
     if (badge) {
-        badge.innerText = `${squadPrefix}${count}/${max} selected`;
+        badge.innerText = count > max ? `${squadPrefix}${count}/${max} exceeded` : `${squadPrefix}${count}/${max} selected`;
 
-        if (count >= max) {
+        if (count > max) {
+
+            badge.className = 'badge badge-red fs-12 font-mono font-700';
+
+            if (badge.style) {
+
+                badge.style.background = 'rgba(239, 68, 68, 0.14)';
+
+                badge.style.color = '#dc2626';
+
+                badge.style.border = '1px solid rgba(239, 68, 68, 0.35)';
+
+            }
+
+        } else if (count >= max) {
 
             badge.className = 'badge badge-green fs-12 font-mono font-700';
 
@@ -8191,6 +8237,10 @@ function updateSubmitBtnBadge() {
         } else if (count === 0) {
 
             summary.innerHTML = '<span class="text-muted fs-12 text-truncate" style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: inline-block; max-width: 100%;"><i class="fas fa-info-circle mr-1"></i> Tap candidate to draft.</span>';
+
+        } else if (count > max) {
+
+            summary.innerHTML = `<span class="badge badge-red fs-11 font-700" style="background: rgba(239, 68, 68, 0.14); color: #dc2626; border: 1px solid rgba(239, 68, 68, 0.35); white-space: nowrap;"><i class="fas fa-exclamation-triangle mr-1"></i> Limit exceeded (${count}/${max})</span>`;
 
         } else if (count >= max) {
 
