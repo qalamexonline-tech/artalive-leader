@@ -2642,6 +2642,31 @@ async function confirmBatchSubmission() {
 
         }
 
+        // Also confirm any remaining untouched pending / revision_requested rows for this team in one click
+        const submittedKeys = new Set(entriesToSubmit.map(e => `${String(e.programId)}_${String(e.memberId)}`));
+        const deletedIdsSet = new Set(
+            (lDraftUserModified && lDraftModifiedProgIds.size > 0)
+                ? freshTeamRegs
+                    .filter(r => {
+                        const strProgId = String(r.program_id);
+                        if (!lDraftModifiedProgIds.has(strProgId)) return false;
+                        const prog = (lPrograms || []).find(p => String(p.id) === strProgId);
+                        if (isProgramRegistrationLocked(prog)) return false;
+                        return !entries.some(e => String(e.programId) === strProgId && String(e.memberId) === String(r.member_id));
+                    })
+                    .map(r => String(r.id))
+                : []
+        );
+        const remainingUnconfirmedIds = freshTeamRegs
+            .filter(r => (r.status === 'revision_requested' || r.status === 'pending')
+                && !deletedIdsSet.has(String(r.id))
+                && !submittedKeys.has(`${String(r.program_id)}_${String(r.member_id)}`))
+            .map(r => r.id)
+            .filter(Boolean);
+        if (remainingUnconfirmedIds.length > 0 && typeof FestDB.setRegistrationsStatusBatch === 'function') {
+            await FestDB.setRegistrationsStatusBatch(remainingUnconfirmedIds, 'confirmed');
+        }
+
 
 
         lDraftSubmitted = true;
@@ -4559,13 +4584,17 @@ function updateSubmissionStateUI() {
 
     const isSubOpen = window.lSubmissionsOpen !== false;
 
-    const hasRevisions = (lAllRegistrations || []).some(r => 
-
-        r.status === 'revision_requested' &&
-
-        (lTeamMembers || []).some(m => m.id === r.member_id)
-
+    const revProgIds = new Set(
+        (lAllRegistrations || [])
+            .filter(r => {
+                if (r.status !== 'revision_requested') return false;
+                if (!(lTeamMembers || []).some(m => String(m.id) === String(r.member_id))) return false;
+                const prog = (lPrograms || []).find(p => String(p.id) === String(r.program_id));
+                return !isProgramRegistrationLocked(prog);
+            })
+            .map(r => String(r.program_id))
     );
+    const hasRevisions = revProgIds.size > 0;
 
 
 
@@ -4585,6 +4614,20 @@ function updateSubmissionStateUI() {
 
         }
 
+    }
+
+    // Batch Revision Bar in Tab 2 (only when frozen + revision programmes exist)
+    const revBatchBar = document.getElementById('leaderRevisionBatchBar');
+    if (revBatchBar) {
+        if (!isSubOpen && hasRevisions) {
+            revBatchBar.classList.remove('hidden');
+            const cntEl1 = document.getElementById('revBatchProgCount');
+            const cntEl2 = document.getElementById('revBatchBtnCount');
+            if (cntEl1) cntEl1.innerText = revProgIds.size;
+            if (cntEl2) cntEl2.innerText = revProgIds.size;
+        } else {
+            revBatchBar.classList.add('hidden');
+        }
     }
 
 
@@ -5015,7 +5058,7 @@ function getProgramTeamStatus(prog) {
 
 
 
-    const hasRevision = (lAllRegistrations || []).some(r => 
+    const rawHasRevision = (lAllRegistrations || []).some(r => 
 
         String(r.program_id) === strProgId &&
 
@@ -5024,6 +5067,8 @@ function getProgramTeamStatus(prog) {
         lTeamMembers.some(m => String(m.id) === String(r.member_id))
 
     );
+
+    const hasRevision = (!isSubOpen) && rawHasRevision;
 
 
 
@@ -6114,17 +6159,17 @@ window.handleProgramSelect = function(prog, options = {}) {
 
     const isTeamFull = teamEntryCount >= maxEntries;
 
-    const hasRevisionRequested = (lAllRegistrations || []).some(r => 
+    const isSubOpen = window.lSubmissionsOpen !== false;
 
-        r.program_id === currentProgram.id &&
+    const hasRevisionRequested = (!isSubOpen) && (lAllRegistrations || []).some(r => 
+
+        String(r.program_id) === String(currentProgram.id) &&
 
         r.status === 'revision_requested' &&
 
-        lTeamMembers.some(m => m.id === r.member_id)
+        lTeamMembers.some(m => String(m.id) === String(r.member_id))
 
     );
-
-    const isSubOpen = window.lSubmissionsOpen !== false;
 
 
 
@@ -6780,6 +6825,149 @@ window.submitProgramRevision = async function(programId) {
 
     }
 
+};
+
+window.submitAllRevisionsBatch = async function() {
+    if (!session || !session.teamId) return;
+
+    if (currentProgram && window._isEditingRevision && typeof selectedMemberIds !== 'undefined') {
+        setDraftMembersForSquad(currentProgram.id, window.currentActiveSquad || '1', Array.from(selectedMemberIds));
+    }
+
+    const myTeamMemSet = new Set((lTeamMembers || []).map(m => String(m.id)));
+    const revProgIds = Array.from(new Set(
+        (lAllRegistrations || [])
+            .filter(r => r.status === 'revision_requested' && myTeamMemSet.has(String(r.member_id)))
+            .map(r => String(r.program_id))
+            .filter(pid => {
+                const prog = (lPrograms || []).find(p => String(p.id) === pid);
+                return prog && !isProgramRegistrationLocked(prog);
+            })
+    ));
+
+    if (revProgIds.length === 0) {
+        showToast('No open revision programmes left to submit.', 'info');
+        return;
+    }
+
+    const proceed = await showLeaderConfirm({
+        type: 'warning',
+        title: `Submit All ${revProgIds.length} Revision Programme(s)?`,
+        message: `This will confirm and submit all ${revProgIds.length} revision-requested programme(s) for ${session.teamName || 'your team'} together in one step.`,
+        confirmText: `Submit All (${revProgIds.length})`,
+        cancelText: 'Cancel'
+    });
+    if (!proceed) return;
+
+    const btn = document.getElementById('btnSubmitAllRevisions');
+    const origHtml = btn ? btn.innerHTML : '';
+    if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<i class="fas fa-spinner fa-spin mr-1"></i> Submitting...';
+    }
+
+    try {
+        let freshAllRegs = lAllRegistrations || [];
+        if (typeof FestDB.getAllRegistrations === 'function') {
+            try {
+                const fetched = await FestDB.getAllRegistrations();
+                if (Array.isArray(fetched)) freshAllRegs = fetched;
+            } catch (_) {}
+        }
+
+        const revProgSet = new Set(revProgIds);
+        const freshTeamRevRegs = freshAllRegs.filter(r =>
+            r.status !== 'cancelled' &&
+            revProgSet.has(String(r.program_id)) &&
+            myTeamMemSet.has(String(r.member_id))
+        );
+
+        const entriesToUpsert = [];
+        const idsToDelete = [];
+        const regIdsToConfirmOnly = [];
+
+        for (const pid of revProgIds) {
+            const prog = (lPrograms || []).find(p => String(p.id) === pid);
+            if (!prog) continue;
+            const maxEntries = parseInt(prog.max_team_entries || prog.group_members_limit || 1, 10) || 1;
+            const maxSquads = getProgramMaxSquads(prog);
+            const isModified = lDraftModifiedProgIds && lDraftModifiedProgIds.has(pid);
+
+            if (isModified) {
+                const rawDraft = lDraftRegistrations ? lDraftRegistrations[pid] : null;
+                const desiredPairs = [];
+                if (maxSquads > 1 && rawDraft && typeof rawDraft === 'object' && !Array.isArray(rawDraft)) {
+                    const squads = Object.entries(rawDraft).filter(([, arr]) => Array.isArray(arr) && arr.length > 0);
+                    if (squads.length > maxSquads) {
+                        showToast(`Too many squads in [${prog.code || ''}] ${prog.name}: max ${maxSquads}.`, 'warning');
+                        return;
+                    }
+                    for (const [sq, arr] of squads) {
+                        const uniq = Array.from(new Set(arr.map(String))).filter(mid => myTeamMemSet.has(mid));
+                        if (uniq.length > maxEntries) {
+                            showToast(`Too many candidates in [${prog.code || ''}] ${prog.name} Squad ${sq}: max ${maxEntries}.`, 'warning');
+                            return;
+                        }
+                        uniq.forEach(mid => desiredPairs.push({ programId: prog.id, memberId: mid, squadCode: String(sq) }));
+                    }
+                } else {
+                    const arr = Array.isArray(rawDraft) ? rawDraft : getAllDraftMembersForProg(pid);
+                    const uniq = Array.from(new Set(arr.map(String))).filter(mid => myTeamMemSet.has(mid));
+                    if (uniq.length > maxEntries) {
+                        showToast(`Too many candidates in [${prog.code || ''}] ${prog.name}: max ${maxEntries}.`, 'warning');
+                        return;
+                    }
+                    uniq.forEach(mid => desiredPairs.push({ programId: prog.id, memberId: mid, squadCode: '1' }));
+                }
+
+                if (desiredPairs.length === 0) {
+                    showToast(`Please keep at least 1 candidate in [${prog.code || ''}] ${prog.name}.`, 'warning');
+                    return;
+                }
+
+                const desiredMemSet = new Set(desiredPairs.map(e => String(e.memberId)));
+                freshTeamRevRegs
+                    .filter(r => String(r.program_id) === pid && !desiredMemSet.has(String(r.member_id)))
+                    .forEach(r => { if (r.id) idsToDelete.push(r.id); });
+                entriesToUpsert.push(...desiredPairs);
+            } else {
+                freshTeamRevRegs
+                    .filter(r => String(r.program_id) === pid && r.status === 'revision_requested')
+                    .forEach(r => { if (r.id) regIdsToConfirmOnly.push(r.id); });
+            }
+        }
+
+        if (idsToDelete.length > 0 && typeof FestDB.deleteRegistrationsBatch === 'function') {
+            await FestDB.deleteRegistrationsBatch(idsToDelete);
+        }
+        if (entriesToUpsert.length > 0 && typeof FestDB.batchSubmitTeamRegistrations === 'function') {
+            await FestDB.batchSubmitTeamRegistrations(entriesToUpsert, session.teamId);
+        }
+        if (regIdsToConfirmOnly.length > 0 && typeof FestDB.setRegistrationsStatusBatch === 'function') {
+            await FestDB.setRegistrationsStatusBatch(regIdsToConfirmOnly, 'confirmed');
+        }
+
+        revProgIds.forEach(pid => { if (lDraftModifiedProgIds) lDraftModifiedProgIds.delete(pid); });
+        lDraftUserModified = !!(lDraftModifiedProgIds && lDraftModifiedProgIds.size > 0);
+        lDraftSubmitted = !lDraftUserModified;
+        saveTeamDraft();
+
+        if (typeof FestDB.broadcastRealtime === 'function') {
+            FestDB.broadcastRealtime('REGISTRATIONS_BATCH_SUBMITTED', { teamId: session.teamId, count: revProgIds.length });
+        }
+
+        window._isEditingRevision = false;
+        showToast(`Submitted all ${revProgIds.length} revision programme(s) to Admin!`, 'success');
+        await loadLeaderData(false);
+    } catch (err) {
+        console.error('Batch revision submission error:', err);
+        showToast('Error submitting revisions: ' + err.message, 'error');
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.innerHTML = origHtml || '<i class="fas fa-paper-plane mr-1"></i> Submit All Revisions';
+        }
+    }
 };
 
 
@@ -8104,12 +8292,12 @@ function updateDeskHeaderSlotPill() {
 
     const maxEntries = currentProgram.max_team_entries || currentProgram.group_members_limit || 1;
     const count = selectedMemberIds.size;
-    const hasRevisionRequested = (lAllRegistrations || []).some(r => 
+    const isSubOpen = window.lSubmissionsOpen !== false;
+    const hasRevisionRequested = (!isSubOpen) && (lAllRegistrations || []).some(r => 
         String(r.program_id) === String(currentProgram.id) &&
         r.status === 'revision_requested' &&
         lTeamMembers.some(m => String(m.id) === String(r.member_id))
     );
-    const isSubOpen = window.lSubmissionsOpen !== false;
 
     if (!isSubOpen) return;
 
