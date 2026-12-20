@@ -3219,37 +3219,35 @@ async function initLeaderApp() {
 
 
 
-    // ── Real-Time Database Subscriptions ───────────────────────────────────────
+    // ── Real-Time Database Subscriptions (LOW-EGRESS: points & published results only) ──
 
-    FestDB.subscribeToChanges('programs', () => debouncedLeaderRefresh(false));
+    // Registrations, members, teams, and judge_submissions are fixed during live stage programmes
+    // (still loaded once on initial open and via manual Refresh button).
+    FestDB.subscribeToChanges('programs', (payload) => {
+        const rec = payload && (payload.new || payload.record);
+        const old = payload && payload.old;
+        if (rec && old && rec.is_published === old.is_published && rec.status === old.status) {
+            return; // Ignore timer/active_code ticks
+        }
+        debouncedLeaderRefresh(false, 2500);
+    });
 
-    FestDB.subscribeToChanges('members', () => debouncedLeaderRefresh(false));
+    FestDB.subscribeToChanges('scores', () => debouncedLeaderRefresh(false, 3500));
 
-    FestDB.subscribeToChanges('teams', () => debouncedLeaderRefresh(false));
-
-    FestDB.subscribeToChanges('program_registrations', () => debouncedLeaderRefresh(false));
-
-    FestDB.subscribeToChanges('scores', () => debouncedLeaderRefresh(false));
-
-    FestDB.subscribeToChanges('team_discipline_scores', () => debouncedLeaderRefresh(false));
-
-    FestDB.subscribeToChanges('judge_submissions', () => debouncedLeaderRefresh(false));
+    FestDB.subscribeToChanges('team_discipline_scores', () => debouncedLeaderRefresh(false, 2500));
 
     FestDB.subscribeToChanges('communications', (payload) => {
         const recId = payload && (payload.new?.id || payload.id);
         if (recId === 'sys_team_registration_overrides') {
-            debouncedLeaderRefresh(false);
+            debouncedLeaderRefresh(false, 3000);
             return;
         }
         loadLeaderCommunications();
     });
 
     FestDB.subscribeToChanges('fest_config', () => {
-
-        debouncedLeaderRefresh(false);
-
+        debouncedLeaderRefresh(false, 3000);
         renderLeaderPerformanceGraph(false);
-
     });
 
 
@@ -3468,7 +3466,7 @@ async function initLeaderApp() {
 
     document.addEventListener('visibilitychange', () => {
 
-        if (document.visibilityState === 'visible' && (Date.now() - lastLeaderVisibilitySync > 5000)) {
+        if (document.visibilityState === 'visible' && (Date.now() - lastLeaderVisibilitySync > 60000)) {
 
             lastLeaderVisibilitySync = Date.now();
 
