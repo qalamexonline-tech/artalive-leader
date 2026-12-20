@@ -913,6 +913,21 @@ function sanitizeProgramPayloadForSupabase(prog) {
 const FestDB = {
     isMock: !supabaseClient,
     _supabaseCommsTableMissing: false,
+    _inFlight: new Map(),
+    _refCache: {},
+    _anchoredCriteriaProgs: new Set(),
+    _sysRegAttCacheTs: 0,
+    _lastProgramsSysSyncTs: 0,
+    _coalesce(key, fn) {
+        if (FestDB._inFlight.has(key)) return FestDB._inFlight.get(key);
+        const p = Promise.resolve().then(fn).finally(() => FestDB._inFlight.delete(key));
+        FestDB._inFlight.set(key, p);
+        return p;
+    },
+    _invalidateRefCache(...keys) {
+        if (keys.length === 0) { FestDB._refCache = {}; return; }
+        keys.forEach(k => { delete FestDB._refCache[k]; });
+    },
 
     getLocalSnapshot() {
         try {
@@ -933,7 +948,10 @@ const FestDB = {
     },
 
     // --- Competition Rules ---
-    async getRules() {
+    async getRules(opts = {}) {
+        const cached = !opts?.force && FestDB._refCache.rules;
+        if (cached && (Date.now() - cached.ts < 180000)) return cached.data;
+        return FestDB._coalesce('rules', async () => {
         let rules = [];
         let cloudQueryOk = false;
         if (supabaseClient) {
@@ -1028,10 +1046,13 @@ const FestDB = {
             }
         }
 
+        FestDB._refCache.rules = { data: rules, ts: Date.now() };
         return rules;
+        });
     },
 
     async updateRule(section, maxStage, maxNonStage, maxGroup = 4) {
+        FestDB._invalidateRefCache('rules');
         if (supabaseClient) {
             try {
                 const { data, error } = await supabaseClient
@@ -1247,40 +1268,43 @@ const FestDB = {
         return value;
     },
 
-    async getTeams() {
-        let teams = [];
-        if (supabaseClient) {
-            try {
-                const { data, error } = await supabaseClient.from('teams').select('*');
-                if (error) throw error;
-                teams = data || [];
-                const db = getMockDb();
-                db.teams = teams;
-                saveMockDb(db);
-                // Sync team ordering across devices if present in communications
-                if (!this._supabaseCommsTableMissing) {
-                    try {
-                        const { data: orderRow } = await supabaseClient
-                            .from('communications')
-                            .select('message')
-                            .eq('id', 'sys_teams_order')
-                            .limit(1);
-                        if (orderRow && orderRow.length > 0 && orderRow[0].message) {
+    async getTeams(opts = {}) {
+        const cached = !opts?.force && FestDB._refCache.teams;
+        if (cached && (Date.now() - cached.ts < 180000)) return cached.data;
+        return FestDB._coalesce('teams', async () => {
+            let teams = [];
+            if (supabaseClient) {
+                try {
+                    const teamsReq = supabaseClient.from('teams').select('*');
+                    const orderReq = !this._supabaseCommsTableMissing
+                        ? supabaseClient.from('communications').select('message').eq('id', 'sys_teams_order').limit(1)
+                        : Promise.resolve({ data: null });
+                    const [{ data, error }, orderRes] = await Promise.all([teamsReq, orderReq]);
+                    if (error) throw error;
+                    teams = data || [];
+                    const db = getMockDb();
+                    db.teams = teams;
+                    saveMockDb(db);
+                    const orderRow = orderRes && orderRes.data;
+                    if (orderRow && orderRow.length > 0 && orderRow[0].message) {
+                        try {
                             const parsedOrder = typeof orderRow[0].message === 'string' ? JSON.parse(orderRow[0].message) : orderRow[0].message;
                             if (Array.isArray(parsedOrder) && parsedOrder.length > 0) {
-                                try { localStorage.setItem('FEST_TEAMS_ORDER', JSON.stringify(parsedOrder)); } catch (_) {}
+                                localStorage.setItem('FEST_TEAMS_ORDER', JSON.stringify(parsedOrder));
                             }
-                        }
-                    } catch (_) {}
+                        } catch (_) {}
+                    }
+                } catch (err) {
+                    console.warn('Could not fetch teams from Supabase, loading from local cache:', err);
+                    teams = (getMockDb().teams || []);
                 }
-            } catch (err) {
-                console.warn('Could not fetch teams from Supabase, loading from local cache:', err);
+            } else {
                 teams = (getMockDb().teams || []);
             }
-        } else {
-            teams = (getMockDb().teams || []);
-        }
-        return this.sortTeamsBySavedOrder(teams);
+            const sorted = this.sortTeamsBySavedOrder(teams);
+            FestDB._refCache.teams = { data: sorted, ts: Date.now() };
+            return sorted;
+        });
     },
 
     getTeamOrder() {
@@ -1357,6 +1381,7 @@ const FestDB = {
     },
 
         async deleteTeam(teamId) {
+        FestDB._invalidateRefCache('teams');
         if (supabaseClient) {
             const { error } = await supabaseClient
                 .from('teams')
@@ -1378,6 +1403,7 @@ const FestDB = {
     },
 
     async createTeam(name, code, leaderAccessCode) {
+        FestDB._invalidateRefCache('teams');
         if (supabaseClient) {
             const { data, error } = await supabaseClient
                 .from('teams')
@@ -1394,6 +1420,7 @@ const FestDB = {
     },
 
     async updateTeam(teamId, updates) {
+        FestDB._invalidateRefCache('teams');
         if (supabaseClient) {
             const { data, error } = await supabaseClient
                 .from('teams')
@@ -1491,35 +1518,39 @@ const FestDB = {
     },
 
     // --- Members ---
-    async getMembers() {
-        if (supabaseClient) {
-            try {
-                // Paginate to avoid PostgREST default 1000-row limit
-                const PAGE_SIZE = 1000;
-                let allData = [];
-                let from = 0;
-                while (true) {
-                    const { data, error } = await supabaseClient
-                        .from('members')
-                        .select('*')
-                        .order('chest_number', { ascending: true })
-                        .range(from, from + PAGE_SIZE - 1);
-                    if (error) throw error;
-                    if (!data || data.length === 0) break;
-                    allData = allData.concat(data);
-                    if (data.length < PAGE_SIZE) break;
-                    from += PAGE_SIZE;
+    async getMembers(opts = {}) {
+        const cached = !opts?.force && FestDB._refCache.members;
+        if (cached && (Date.now() - cached.ts < 180000)) return cached.data;
+        return FestDB._coalesce('members', async () => {
+            if (supabaseClient) {
+                try {
+                    const PAGE_SIZE = 1000;
+                    let allData = [];
+                    let from = 0;
+                    while (true) {
+                        const { data, error } = await supabaseClient
+                            .from('members')
+                            .select('id,team_id,chest_number,name,section,is_leader,access_pin')
+                            .order('chest_number', { ascending: true })
+                            .range(from, from + PAGE_SIZE - 1);
+                        if (error) throw error;
+                        if (!data || data.length === 0) break;
+                        allData = allData.concat(data);
+                        if (data.length < PAGE_SIZE) break;
+                        from += PAGE_SIZE;
+                    }
+                    const sorted = this.sortMembersByChest(allData);
+                    FestDB._refCache.members = { data: sorted, ts: Date.now() };
+                    const db = getMockDb();
+                    db.members = sorted;
+                    saveMockDb(db);
+                    return sorted;
+                } catch (err) {
+                    console.warn('Could not fetch members from Supabase, loading from local cache:', err);
                 }
-                const sorted = this.sortMembersByChest(allData);
-                const db = getMockDb();
-                db.members = sorted;
-                saveMockDb(db);
-                return sorted;
-            } catch (err) {
-                console.warn('Could not fetch members from Supabase, loading from local cache:', err);
             }
-        }
-        return this.sortMembersByChest(getMockDb().members || []);
+            return this.sortMembersByChest(getMockDb().members || []);
+        });
     },
 
     async getMembersForJudge(isBlind = false, blindType = 'full') {
@@ -1528,6 +1559,7 @@ const FestDB = {
     },
 
     async createMember(chest, name, section, teamId, isLeader = false) {
+        FestDB._invalidateRefCache('members');
         if (supabaseClient) {
             const { data, error } = await supabaseClient
                 .from('members')
@@ -1545,6 +1577,7 @@ const FestDB = {
     },
 
     async bulkCreateMembers(membersList) {
+        FestDB._invalidateRefCache('members');
         if (supabaseClient) {
             const { data, error } = await supabaseClient.from('members').upsert(membersList, { onConflict: 'chest_number' }).select();
             if (error) throw error;
@@ -1562,6 +1595,7 @@ const FestDB = {
     },
 
     async updateMember(memberId, updates) {
+        FestDB._invalidateRefCache('members');
         if (supabaseClient) {
             const { data, error } = await supabaseClient
                 .from('members')
@@ -1582,6 +1616,7 @@ const FestDB = {
     },
 
     async deleteAllMembers() {
+        FestDB._invalidateRefCache('members');
         if (supabaseClient) {
             // Unlink any team leaders first to avoid foreign key blocks
             try {
@@ -1601,25 +1636,31 @@ const FestDB = {
     },
 
     // --- Stages ---
-    async getStages() {
-        if (supabaseClient) {
-            try {
-                const { data, error } = await supabaseClient.from('stages').select('*').order('name');
-                if (error) throw error;
-                const stagesList = Array.isArray(data) ? data : [];
-                const db = getMockDb();
-                db.stages = stagesList;
-                saveMockDb(db);
-                return stagesList;
-            } catch (err) {
-                console.warn('Could not fetch stages from Supabase, loading from local cache:', err);
+    async getStages(opts = {}) {
+        const cached = !opts?.force && FestDB._refCache.stages;
+        if (cached && (Date.now() - cached.ts < 180000)) return cached.data;
+        return FestDB._coalesce('stages', async () => {
+            if (supabaseClient) {
+                try {
+                    const { data, error } = await supabaseClient.from('stages').select('*').order('name');
+                    if (error) throw error;
+                    const stagesList = Array.isArray(data) ? data : [];
+                    FestDB._refCache.stages = { data: stagesList, ts: Date.now() };
+                    const db = getMockDb();
+                    db.stages = stagesList;
+                    saveMockDb(db);
+                    return stagesList;
+                } catch (err) {
+                    console.warn('Could not fetch stages from Supabase, loading from local cache:', err);
+                }
             }
-        }
-        const db = getMockDb();
-        return db.stages || [];
+            const db = getMockDb();
+            return db.stages || [];
+        });
     },
 
     async createStage(name) {
+        FestDB._invalidateRefCache('stages');
         const trimmed = (name || '').trim();
         if (!trimmed) return null;
 
@@ -1651,6 +1692,7 @@ const FestDB = {
     },
 
     async deleteStage(stageId, stageName = null) {
+        FestDB._invalidateRefCache('stages');
         const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(stageId || '');
         if (supabaseClient) {
             if (isUuid) {
@@ -1679,6 +1721,7 @@ const FestDB = {
     },
 
     async updateStage(stageId, oldName, newName) {
+        FestDB._invalidateRefCache('stages');
         const trimmedNew = (newName || '').trim();
         const trimmedOld = (oldName || '').trim();
         if (!trimmedNew) return null;
@@ -1771,30 +1814,36 @@ const FestDB = {
         };
     },
 
-    async getJudges() {
-        if (supabaseClient) {
-            try {
-                const { data, error } = await supabaseClient.from('judges').select('*').order('name');
-                if (error) throw error;
-                if (Array.isArray(data)) {
-                    const formatted = data.map(j => this._formatJudgeRecord(j));
-                    const db = getMockDb();
-                    db.judges = formatted;
-                    saveMockDb(db);
-                    try {
-                        localStorage.setItem('FEST_REGISTERED_JUDGES', JSON.stringify(formatted.map(j => j.name).filter(Boolean)));
-                    } catch (_) {}
-                    return formatted;
+    async getJudges(opts = {}) {
+        const cached = !opts?.force && FestDB._refCache.judges;
+        if (cached && (Date.now() - cached.ts < 180000)) return cached.data;
+        return FestDB._coalesce('judges', async () => {
+            if (supabaseClient) {
+                try {
+                    const { data, error } = await supabaseClient.from('judges').select('*').order('name');
+                    if (error) throw error;
+                    if (Array.isArray(data)) {
+                        const formatted = data.map(j => this._formatJudgeRecord(j));
+                        FestDB._refCache.judges = { data: formatted, ts: Date.now() };
+                        const db = getMockDb();
+                        db.judges = formatted;
+                        saveMockDb(db);
+                        try {
+                            localStorage.setItem('FEST_REGISTERED_JUDGES', JSON.stringify(formatted.map(j => j.name).filter(Boolean)));
+                        } catch (_) {}
+                        return formatted;
+                    }
+                } catch (err) {
+                    console.warn('Could not fetch judges from Supabase, loading from local cache:', err);
                 }
-            } catch (err) {
-                console.warn('Could not fetch judges from Supabase, loading from local cache:', err);
             }
-        }
-        const db = getMockDb();
-        return (db.judges || []).map(j => this._formatJudgeRecord(j));
+            const db = getMockDb();
+            return (db.judges || []).map(j => this._formatJudgeRecord(j));
+        });
     },
 
     async registerJudge(name, details = {}) {
+        FestDB._invalidateRefCache('judges');
         const trimmed = (name || '').trim();
         if (!trimmed) return null;
 
@@ -1857,6 +1906,7 @@ const FestDB = {
     },
 
     async updateJudge(judgeId, updates = {}) {
+        FestDB._invalidateRefCache('judges');
         if (!judgeId) return null;
         let record = null;
         const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(judgeId || '');
@@ -1898,6 +1948,7 @@ const FestDB = {
     },
 
     async deleteJudge(judgeId, judgeName = null) {
+        FestDB._invalidateRefCache('judges');
         if (supabaseClient) {
             const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(judgeId || '');
             if (isUuid) {
@@ -1967,6 +2018,7 @@ const FestDB = {
     },
 
     async getPrograms() {
+        return FestDB._coalesce('programs', async () => {
         let progs = [];
         let fetchedFromCloud = false;
         if (supabaseClient) {
@@ -2262,7 +2314,9 @@ const FestDB = {
         this.saveQuotaTypesMap(quotaMap);
         this.savePointsAttributionMap(ptsMap);
         this.saveMaxSquadsMap(maxSquadsMap);
+        FestDB._lastProgramsSysSyncTs = Date.now();
         return this.sortPrograms(progs);
+        });
     },
 
     getFormatMap() {
@@ -3165,6 +3219,7 @@ const FestDB = {
 
     // --- Registrations (Applications & Lot System) ---
     async getRegistrations(programId = null) {
+        return FestDB._coalesce('regs:' + (programId || 'all'), async () => {
         if (supabaseClient) {
             try {
                 // Paginate to avoid PostgREST default 1000-row limit truncating results
@@ -3201,6 +3256,7 @@ const FestDB = {
             r.squad_code = r.squad_code || squadsMap[r.id] || squadsMap[`${r.program_id}_${r.member_id}`] || '1';
         });
         return programId ? all.filter(r => r.program_id === programId) : all;
+        });
     },
 
     isProgramLocked(progOrId) {
@@ -3792,24 +3848,24 @@ const FestDB = {
     async updateLotCode(regId, lotCode) {
         const formatted = (lotCode || '').toUpperCase().trim();
         if (supabaseClient) {
-            // Guard 1: Check if candidate has already been graded
-            const { data: scores } = await supabaseClient
-                .from('scores')
-                .select('id, score_val')
-                .eq('registration_id', regId)
-                .not('score_val', 'is', null)
-                .limit(1);
+            // Guard 1 + Guard 2 in parallel (1 round-trip instead of 2)
+            const [{ data: scores }, { data: regInfo }] = await Promise.all([
+                supabaseClient
+                    .from('scores')
+                    .select('id, score_val')
+                    .eq('registration_id', regId)
+                    .not('score_val', 'is', null)
+                    .limit(1),
+                supabaseClient
+                    .from('program_registrations')
+                    .select('id, lot_code, duration_used, program_id, programs(active_code, timer_state)')
+                    .eq('id', regId)
+                    .maybeSingle()
+            ]);
 
             if (scores && scores.length > 0) {
                 throw new Error("Cannot update lot code: Candidate has already been graded.");
             }
-
-            // Guard 2: Check if candidate is live on stage or has duration recorded
-            const { data: regInfo } = await supabaseClient
-                .from('program_registrations')
-                .select('id, lot_code, duration_used, program_id, programs(active_code, timer_state)')
-                .eq('id', regId)
-                .maybeSingle();
 
             if (regInfo) {
                 if (regInfo.duration_used) {
@@ -3927,34 +3983,35 @@ const FestDB = {
 
     // --- Scores ---
     async getScores(programId = null) {
-        if (supabaseClient) {
-            try {
-                // Paginate to avoid PostgREST default 1000-row limit
-                const PAGE_SIZE = 1000;
-                let allData = [];
-                let from = 0;
-                while (true) {
-                    let query = supabaseClient.from('scores').select('*').range(from, from + PAGE_SIZE - 1);
-                    if (programId) query = query.eq('program_id', programId);
-                    const { data, error } = await query;
-                    if (error) throw error;
-                    if (!data || data.length === 0) break;
-                    allData = allData.concat(data);
-                    if (data.length < PAGE_SIZE) break;
-                    from += PAGE_SIZE;
+        return FestDB._coalesce('scores:' + (programId || 'all'), async () => {
+            if (supabaseClient) {
+                try {
+                    const PAGE_SIZE = 1000;
+                    let allData = [];
+                    let from = 0;
+                    while (true) {
+                        let query = supabaseClient.from('scores').select('id,program_id,registration_id,judge_key,judge_name,score_val,criteria_scores').range(from, from + PAGE_SIZE - 1);
+                        if (programId) query = query.eq('program_id', programId);
+                        const { data, error } = await query;
+                        if (error) throw error;
+                        if (!data || data.length === 0) break;
+                        allData = allData.concat(data);
+                        if (data.length < PAGE_SIZE) break;
+                        from += PAGE_SIZE;
+                    }
+                    if (!programId) {
+                        const db = getMockDb();
+                        db.scores = allData;
+                        saveMockDb(db);
+                    }
+                    return allData;
+                } catch (err) {
+                    console.warn('Could not fetch scores from Supabase, loading from local cache:', err);
                 }
-                if (!programId) {
-                    const db = getMockDb();
-                    db.scores = allData;
-                    saveMockDb(db);
-                }
-                return allData;
-            } catch (err) {
-                console.warn('Could not fetch scores from Supabase, loading from local cache:', err);
             }
-        }
-        const all = getMockDb().scores || [];
-        return programId ? all.filter(s => s.program_id === programId) : all;
+            const all = getMockDb().scores || [];
+            return programId ? all.filter(s => s.program_id === programId) : all;
+        });
     },
 
     async isJudgeEvaluationFinalized(programId, judgeKey) {
@@ -3985,27 +4042,28 @@ const FestDB = {
     },
 
     async saveScore(programId, registrationId, judgeKey, scoreVal, judgeName = '', criteriaScores = {}) {
-        // Enforce lock 1: check if programme scoring is locked by Admin
+        let progMeta = null;
         if (supabaseClient) {
-            try {
-                const { data: prog } = await supabaseClient.from('programs').select('locked').eq('id', programId).maybeSingle();
-                if (prog && prog.locked) {
-                    throw new Error("Cannot save score: Scoring for this programme is locked by Admin.");
-                }
-            } catch (progErr) {
-                if (progErr.message && progErr.message.includes("Scoring for this programme is locked")) throw progErr;
+            const [progRes, isFinalized] = await Promise.all([
+                supabaseClient.from('programs').select('locked, judging_criteria, criteria_snapshot').eq('id', programId).maybeSingle().catch(() => ({ data: null })),
+                this.isJudgeEvaluationFinalized(programId, judgeKey)
+            ]);
+            progMeta = progRes && progRes.data ? progRes.data : null;
+            if (progMeta && progMeta.locked) {
+                throw new Error("Cannot save score: Scoring for this programme is locked by Admin.");
+            }
+            if (isFinalized) {
+                throw new Error("Cannot save score: Your evaluation for this programme has already been finalized and locked. Contact the Admin desk to unlock.");
             }
         } else {
             const p = (getMockDb().programs || []).find(x => x.id === programId);
             if (p && p.locked) {
                 throw new Error("Cannot save score: Scoring for this programme is locked by Admin.");
             }
-        }
-
-        // Enforce lock 2: if evaluation finalized by this judge, reject edits until admin unlocks
-        const isFinalized = await this.isJudgeEvaluationFinalized(programId, judgeKey);
-        if (isFinalized) {
-            throw new Error("Cannot save score: Your evaluation for this programme has already been finalized and locked. Contact the Admin desk to unlock.");
+            const isFinalized = await this.isJudgeEvaluationFinalized(programId, judgeKey);
+            if (isFinalized) {
+                throw new Error("Cannot save score: Your evaluation for this programme has already been finalized and locked. Contact the Admin desk to unlock.");
+            }
         }
 
         let result = null;
@@ -4024,19 +4082,18 @@ const FestDB = {
             if (error) throw error;
             result = data[0];
 
-            // Anchor immutable criteria snapshot if not yet anchored
-            try {
-                const { data: progData } = await supabaseClient.from('programs').select('id, judging_criteria, criteria_snapshot').eq('id', programId).maybeSingle();
-                if (progData && (!progData.criteria_snapshot || (Array.isArray(progData.criteria_snapshot) && progData.criteria_snapshot.length === 0))) {
-                    if (typeof RulesEngine !== 'undefined' && typeof RulesEngine.createCriteriaSnapshot === 'function') {
-                        const snap = RulesEngine.createCriteriaSnapshot(progData.judging_criteria);
-                        if (snap && snap.length > 0) {
-                            await supabaseClient.from('programs').update({ criteria_snapshot: snap }).eq('id', programId);
-                        }
+            // Anchor immutable criteria snapshot using already-fetched progMeta (0 extra SELECTs)
+            if (progMeta && !FestDB._anchoredCriteriaProgs.has(programId)) {
+                const hasSnap = Array.isArray(progMeta.criteria_snapshot) ? progMeta.criteria_snapshot.length > 0 : !!progMeta.criteria_snapshot;
+                if (hasSnap) {
+                    FestDB._anchoredCriteriaProgs.add(programId);
+                } else if (typeof RulesEngine !== 'undefined' && typeof RulesEngine.createCriteriaSnapshot === 'function') {
+                    const snap = RulesEngine.createCriteriaSnapshot(progMeta.judging_criteria);
+                    if (snap && snap.length > 0) {
+                        FestDB._anchoredCriteriaProgs.add(programId);
+                        supabaseClient.from('programs').update({ criteria_snapshot: snap }).eq('id', programId).then(() => {}, () => {});
                     }
                 }
-            } catch (snapErr) {
-                // Ignore if criteria_snapshot column is not yet migrated in DB
             }
             this.broadcastRealtime('SCORE_UPDATED', { programId, registrationId, judgeKey, scoreVal, criteriaScores });
             return result;
@@ -5367,12 +5424,15 @@ const FestDB = {
     // =========================================================================
 
     async getCommunications() {
+        return FestDB._coalesce('comms', async () => {
         if (supabaseClient && !this._supabaseCommsTableMissing) {
             try {
                 const { data, error } = await supabaseClient
                     .from('communications')
                     .select('*')
-                    .order('created_at', { ascending: true });
+                    .not('id', 'like', 'sys_%')
+                    .order('created_at', { ascending: false })
+                    .limit(250);
                 if (error) {
                     const errStr = ((error.message || '') + ' ' + (error.details || '') + ' ' + (error.hint || '') + ' ' + (error.code || '')).toLowerCase();
                     if (error.code === '42P01' || error.status === 404 || errStr.includes('does not exist') || errStr.includes('relation') || errStr.includes('not found') || error.code === 'PGRST200' || error.code === 'PGRST204') {
@@ -5383,7 +5443,7 @@ const FestDB = {
                     }
                 } else if (Array.isArray(data)) {
                     const db = getMockDb();
-                    db.communications = data.map(c => this.normalizeCommunicationRecord(c));
+                    db.communications = data.slice().reverse().map(c => this.normalizeCommunicationRecord(c));
                     saveMockDb(db);
                     return db.communications;
                 }
@@ -5404,6 +5464,7 @@ const FestDB = {
             saveMockDb(db);
         }
         return db.communications || [];
+        });
     },
 
     getCommTimerInfo(comm) {

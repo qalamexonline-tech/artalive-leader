@@ -3232,7 +3232,14 @@ async function initLeaderApp() {
         debouncedLeaderRefresh(false, 2500);
     });
 
-    FestDB.subscribeToChanges('scores', () => debouncedLeaderRefresh(false, 3500));
+    FestDB.subscribeToChanges('scores', (payload) => {
+        const rec = payload && (payload.new || payload.old || payload.record);
+        if (rec && rec.program_id && Array.isArray(lPrograms) && lPrograms.length > 0) {
+            const p = lPrograms.find(x => String(x.id) === String(rec.program_id));
+            if (p && !p.is_published) return; // Ignore live judging scores until published
+        }
+        debouncedLeaderRefresh(false, 3500);
+    });
 
     FestDB.subscribeToChanges('team_discipline_scores', () => debouncedLeaderRefresh(false, 2500));
 
@@ -3242,6 +3249,7 @@ async function initLeaderApp() {
             debouncedLeaderRefresh(false, 3000);
             return;
         }
+        if (recId && String(recId).startsWith('sys_')) return;
         loadLeaderCommunications();
     });
 
