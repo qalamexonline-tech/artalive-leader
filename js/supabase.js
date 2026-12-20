@@ -4045,7 +4045,7 @@ const FestDB = {
         let progMeta = null;
         if (supabaseClient) {
             const [progRes, isFinalized] = await Promise.all([
-                supabaseClient.from('programs').select('locked, judging_criteria, criteria_snapshot').eq('id', programId).maybeSingle().catch(() => ({ data: null })),
+                supabaseClient.from('programs').select('locked, judging_criteria, criteria_snapshot').eq('id', programId).maybeSingle().then(r => r, () => ({ data: null })),
                 this.isJudgeEvaluationFinalized(programId, judgeKey)
             ]);
             progMeta = progRes && progRes.data ? progRes.data : null;
