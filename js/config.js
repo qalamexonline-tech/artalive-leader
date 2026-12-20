@@ -4,8 +4,8 @@
 
 const FEST_CONFIG = {
     // 1. Supabase Project Credentials (Enter your new project details here when ready)
-    SUPABASE_URL: "https://dvjevfforravyofgcxxv.supabase.co",
-    SUPABASE_ANON_KEY: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImR2amV2ZmZvcnJhdnlvZmdjeHh2Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTcyNjExODQsImV4cCI6MjExMjgzNzE4NH0.DDJWkE4CxHrsx0PNGpRmdmm8qymChwF3VDeAojTU684",
+    SUPABASE_URL: "https://nlmrhmuypkdfxymidhfw.supabase.co",
+    SUPABASE_ANON_KEY: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im5sbXJobXV5cGtkZnh5bWlkaGZ3Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTc3MzEyNjAsImV4cCI6MjExMzMwNzI2MH0.F9OpKKLcU4Oe8Y2ymqZh5BclvyyQZ_SGIV5afeESXf4",
 
     // 2. Festival Branding Details
     SECTION_NAME: "Art Alive",
