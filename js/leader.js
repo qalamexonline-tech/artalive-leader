@@ -14605,11 +14605,12 @@ function checkForNewResultBroadcasts() {
 
 
 
-    const unseen = published.filter(p => !seen.includes(p.id));
+    const seenSet = new Set((Array.isArray(seen) ? seen : []).map(id => String(id)));
+    const unseen = published.filter(p => !seenSet.has(String(p.id)));
 
     if (unseen.length > 0) {
 
-        showResultBroadcast(unseen[0]);
+        showResultBroadcast(unseen[0], unseen.length);
 
     }
 
@@ -14619,7 +14620,7 @@ window.checkForNewResultBroadcasts = checkForNewResultBroadcasts;
 
 
 
-function showResultBroadcast(prog) {
+function showResultBroadcast(prog, unseenCount = 1) {
 
     if (!prog) return;
 
@@ -14630,6 +14631,29 @@ function showResultBroadcast(prog) {
 
 
     overlay.dataset.activeProgId = prog.id;
+
+    const queueHint = document.getElementById('bcQueueHint');
+    const closeOneBtn = document.getElementById('bcCloseOneBtn');
+    const closeAllBtn = document.getElementById('bcCloseAllBtn');
+    const closeAllLabel = document.getElementById('bcCloseAllLabel');
+    if (queueHint) {
+        queueHint.innerText = unseenCount > 1
+            ? `${unseenCount} new results • Tap to view next or Close All`
+            : 'Tap anywhere to close • Saved in Results tab';
+    }
+    if (closeOneBtn) {
+        closeOneBtn.innerText = unseenCount > 1 ? `Next (${unseenCount - 1} left)` : 'Close';
+    }
+    if (closeAllBtn) {
+        if (unseenCount > 1) {
+            closeAllBtn.classList.remove('hidden');
+            closeAllBtn.style.display = 'inline-flex';
+            if (closeAllLabel) closeAllLabel.innerText = `Close All (${unseenCount})`;
+        } else {
+            closeAllBtn.classList.add('hidden');
+            closeAllBtn.style.display = 'none';
+        }
+    }
 
 
 
@@ -14831,6 +14855,32 @@ window.dismissResultBroadcast = function(event) {
 
     }, 400);
 
+};
+
+window.dismissAllResultBroadcasts = function(event) {
+    if (event && event.stopPropagation) {
+        event.stopPropagation();
+    }
+    const overlay = document.getElementById('resultBroadcastOverlay');
+    try {
+        const published = (lPrograms || []).filter(p => (p.status === 'completed' || p.status === 'finished') && (p.is_published === true || p.is_published === 1));
+        let seen = [];
+        try {
+            seen = JSON.parse(localStorage.getItem('FEST_SEEN_RESULT_BROADCASTS') || '[]');
+            if (!Array.isArray(seen)) seen = [];
+        } catch (_) { seen = []; }
+        const seenSet = new Set(seen.map(id => String(id)));
+        published.forEach(p => { if (p && p.id !== undefined && p.id !== null) seenSet.add(String(p.id)); });
+        if (overlay && overlay.dataset.activeProgId) seenSet.add(String(overlay.dataset.activeProgId));
+        localStorage.setItem('FEST_SEEN_RESULT_BROADCASTS', JSON.stringify(Array.from(seenSet)));
+    } catch (_) {}
+    if (overlay) {
+        overlay.classList.add('hidden');
+        delete overlay.dataset.activeProgId;
+    }
+    if (typeof showToast === 'function') {
+        showToast('All result alerts dismissed. View anytime in Results tab.', 'info');
+    }
 };
 
 
