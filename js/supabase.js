@@ -23,6 +23,88 @@ if (isLiveSupabase && typeof window !== 'undefined' && window.supabase) {
     }
 }
 
+// Passive zero-egress wire tap for CONCOL monitor (BroadcastChannel + Realtime telemetry)
+(function installPassiveEgressWireTap() {
+    if (typeof window === 'undefined' || typeof window.fetch !== 'function' || window.__aaEgressTapInstalled) return;
+    window.__aaEgressTapInstalled = true;
+    const origFetch = window.fetch.bind(window);
+    const channel = (typeof BroadcastChannel !== 'undefined') ? new BroadcastChannel('aa_egress_wire') : null;
+    const tabId = Math.random().toString(36).slice(2, 6);
+    const stats = window.__aaSessionWire = {
+        id: tabId,
+        portal: location.pathname || '/',
+        reqs: 0,
+        bytes: 0,
+        heavyReqs: 0,
+        lastPath: '',
+        lastBytes: 0,
+        startTs: Date.now(),
+        lastAlertTs: 0,
+        lastPongTs: 0
+    };
+    window.fetch = async function (input, init) {
+        const urlStr = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+        const sbBase = (typeof FEST_CONFIG !== 'undefined' && FEST_CONFIG.SUPABASE_URL) ? FEST_CONFIG.SUPABASE_URL.replace(/\/$/, '') : '';
+        if (!sbBase || !urlStr.startsWith(sbBase)) {
+            return origFetch(input, init);
+        }
+        const t0 = performance.now();
+        const method = ((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+        const res = await origFetch(input, init);
+        try {
+            const hdrLen = Number(res.headers.get('content-length') || 0);
+            const path = urlStr.slice(sbBase.length);
+            const isConcol = (location.pathname || '').includes('concol');
+            const emit = (bytes) => {
+                const nBytes = Number(bytes || 0);
+                stats.reqs++;
+                stats.bytes += nBytes;
+                stats.lastPath = path;
+                stats.lastBytes = nBytes;
+                if (nBytes >= 51200) stats.heavyReqs++;
+                const evt = {
+                    ts: Date.now(),
+                    portal: stats.portal,
+                    path,
+                    method,
+                    status: res.status,
+                    bytes: nBytes,
+                    ms: Math.round(performance.now() - t0)
+                };
+                if (channel) channel.postMessage(evt);
+                try {
+                    const prev = JSON.parse(localStorage.getItem('aa_egress_wire_log') || '[]');
+                    prev.unshift(evt);
+                    if (prev.length > 80) prev.length = 80;
+                    localStorage.setItem('aa_egress_wire_log', JSON.stringify(prev));
+                } catch (_) {}
+                if (!isConcol && nBytes >= 51200 && (Date.now() - stats.lastAlertTs > 15000) && typeof FestDB !== 'undefined' && typeof FestDB.getRealtimeStatus === 'function' && FestDB.getRealtimeStatus() === 'live') {
+                    stats.lastAlertTs = Date.now();
+                    try {
+                        FestDB.broadcastRealtime('CONCOL_WIRE_ALERT', {
+                            id: stats.id,
+                            portal: stats.portal,
+                            path: path.slice(0, 140),
+                            method,
+                            bytes: nBytes,
+                            ms: evt.ms,
+                            totalBytes: stats.bytes,
+                            totalReqs: stats.reqs,
+                            heavyReqs: stats.heavyReqs
+                        });
+                    } catch (_) {}
+                }
+            };
+            if (!hdrLen && res.clone && !urlStr.includes('/concol')) {
+                res.clone().arrayBuffer().then(buf => emit(buf ? buf.byteLength : 0)).catch(() => emit(0));
+            } else {
+                emit(hdrLen);
+            }
+        } catch (_) {}
+        return res;
+    };
+})();
+
 // ------------------------------------------------------------------------------
 // PROJECT ORIGIN ISOLATION GUARD
 // Automatically clears cached FEST_* / JUDGE_NAME_* keys if this browser
@@ -839,7 +921,27 @@ function _initLiveBroadcastChannel() {
             });
             _liveBroadcastChannel.on('broadcast', { event: 'live_event' }, (payload) => {
                 if (payload && payload.payload) {
-                    FestDB._dispatchRealtime(payload.payload);
+                    const msg = payload.payload;
+                    if (msg.event === 'CONCOL_PING' && typeof location !== 'undefined' && !(location.pathname || '').includes('concol')) {
+                        const w = typeof window !== 'undefined' ? window.__aaSessionWire : null;
+                        if (w && (!w.lastPongTs || (Date.now() - w.lastPongTs > 12000))) {
+                            w.lastPongTs = Date.now();
+                            setTimeout(() => {
+                                try {
+                                    FestDB.broadcastRealtime('CONCOL_PONG', {
+                                        id: w.id,
+                                        portal: w.portal,
+                                        bytes: w.bytes,
+                                        reqs: w.reqs,
+                                        heavyReqs: w.heavyReqs,
+                                        lastPath: (w.lastPath || '').slice(0, 120),
+                                        uptimeSec: Math.round((Date.now() - w.startTs) / 1000)
+                                    });
+                                } catch (_) {}
+                            }, 150 + Math.floor(Math.random() * 1100));
+                        }
+                    }
+                    FestDB._dispatchRealtime(msg);
                 }
             }).on('postgres_changes', { event: '*', schema: 'public', table: 'fest_config' }, (payload) => {
                 const row = payload && payload.new ? payload.new : null;
