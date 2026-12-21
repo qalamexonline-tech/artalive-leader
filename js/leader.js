@@ -3223,11 +3223,38 @@ async function initLeaderApp() {
 
     // Registrations, members, teams, and judge_submissions are fixed during live stage programmes
     // (still loaded once on initial open and via manual Refresh button).
+    const _refreshLeaderLotUiInPlace = (touchedProgId) => {
+        if (window._leaderUI && typeof window._leaderUI.setProgramsCache === 'function') {
+            window._leaderUI.setProgramsCache(lPrograms);
+        }
+        if (currentProgram && (!touchedProgId || String(currentProgram.id) === String(touchedProgId))) {
+            const freshProg = (lPrograms || []).find(p => String(p.id) === String(currentProgram.id)) || currentProgram;
+            const activeTag = document.activeElement && document.activeElement.tagName;
+            if (activeTag !== 'INPUT' && activeTag !== 'TEXTAREA' && activeTag !== 'SELECT') {
+                handleProgramSelect(freshProg, { preserveSquad: true, preserveScroll: true });
+            }
+        }
+        if (typeof currentActiveTab !== 'undefined') {
+            if (currentActiveTab === 'applications') renderApplicationsHistory();
+            else if (currentActiveTab === 'schedule') renderLeaderScheduleView();
+            else if (currentActiveTab === 'roster') renderTeamRosterAndVerification();
+        }
+    };
+
     FestDB.subscribeToChanges('programs', (payload) => {
         const rec = payload && (payload.new || payload.record);
         const old = payload && payload.old;
-        if (rec && old && rec.is_published === old.is_published && rec.status === old.status) {
-            return; // Ignore timer/active_code ticks
+        const localP = rec && Array.isArray(lPrograms) ? lPrograms.find(x => String(x.id) === String(rec.id)) : null;
+        if (localP && rec) {
+            const pubSame = (rec.is_published === undefined || !!rec.is_published === !!localP.is_published);
+            const statusSame = (rec.status === undefined || rec.status === localP.status);
+            Object.assign(localP, rec);
+            if (pubSame && statusSame) {
+                _refreshLeaderLotUiInPlace(rec.id);
+                return; // Ignore timer/active_code/scratch_lot/reporting_status/requires_lot ticks (0 B)
+            }
+        } else if (rec && old && rec.is_published === old.is_published && rec.status === old.status) {
+            return;
         }
         debouncedLeaderRefresh(false, 2500);
     });
@@ -3286,13 +3313,85 @@ async function initLeaderApp() {
 
         } else if (msg.event === 'PROGRAM_UPDATED' || msg.event === 'PROGRAM_LOCK_CHANGED') {
 
+            const d = msg.data || {};
+            const progId = d.id || d.programId;
+            const updates = d.updates || {};
+            const localP = progId && Array.isArray(lPrograms) ? lPrograms.find(p => String(p.id) === String(progId)) : null;
+            if (localP) {
+                const prevPub = !!localP.is_published;
+                const prevStatus = localP.status;
+                Object.assign(localP, updates);
+                if (msg.event === 'PROGRAM_LOCK_CHANGED' && d.locked !== undefined) localP.locked = !!d.locked;
+                const pubChanged = updates.is_published !== undefined && !!updates.is_published !== prevPub;
+                const statusChanged = updates.status !== undefined && updates.status !== prevStatus;
+                if (!pubChanged && !statusChanged) {
+                    _refreshLeaderLotUiInPlace(progId);
+                    return;
+                }
+            }
             debouncedLeaderRefresh(false);
 
-        } else if (msg.event === 'REGISTRATION_STATUS_CHANGED' || msg.event === 'REGISTRATION_UPDATED' || msg.event === 'REGISTRATION_CANCELLED' || msg.event === 'REGISTRATION_RESTORED' || msg.event === 'REGISTRATION_DELETED' || msg.event === 'REGISTRATIONS_BATCH_SUBMITTED') {
+        } else if (msg.event === 'SCRATCH_LOTS_UPDATED' || msg.event === 'PROGRAM_LOT_REQUIREMENT_CHANGED' || msg.event === 'PROGRAM_REPORTING_UPDATED') {
 
+            const d = msg.data || {};
+            const progId = d.programId;
+            const localP = progId && Array.isArray(lPrograms) ? lPrograms.find(p => String(p.id) === String(progId)) : null;
+            if (localP) {
+                if (msg.event === 'SCRATCH_LOTS_UPDATED' && d.scratch_lot !== undefined) localP.scratch_lot = d.scratch_lot;
+                if (msg.event === 'PROGRAM_LOT_REQUIREMENT_CHANGED') localP.requires_lot = !!d.requires_lot;
+                if (msg.event === 'PROGRAM_REPORTING_UPDATED') {
+                    if (d.reporting_status !== undefined) localP.reporting_status = d.reporting_status;
+                    if (d.reporting_locked !== undefined) localP.reporting_locked = d.reporting_locked;
+                    if (d.reported_by !== undefined) localP.reported_by = d.reported_by;
+                }
+                _refreshLeaderLotUiInPlace(progId);
+            }
+
+        } else if (msg.event === 'LOTS_UPDATED' || msg.event === 'LOTS_AUTO_ASSIGNED') {
+
+            const d = msg.data || {};
+            const updates = Array.isArray(d.updates) ? d.updates : null;
+            if (updates && updates.length > 0) {
+                updates.forEach(u => {
+                    const localReg = (lAllRegistrations || []).find(r => String(r.id) === String(u.id));
+                    if (localReg) localReg.lot_code = u.lot_code || '';
+                });
+                _refreshLeaderLotUiInPlace(d.programId);
+            } else if (msg.event !== 'LOTS_AUTO_ASSIGNED') {
+                debouncedLeaderRefresh(false);
+            }
+
+        } else if (msg.event === 'ATTENDANCE_UPDATED' || msg.event === 'REGISTRATION_UPDATED' || msg.event === 'REGISTRATION_STATUS_CHANGED') {
+
+            const d = msg.data || {};
+            if (msg.event === 'REGISTRATION_UPDATED' && d.regId && d.updates) {
+                const localReg = (lAllRegistrations || []).find(r => String(r.id) === String(d.regId));
+                if (localReg) {
+                    Object.assign(localReg, d.updates);
+                    _refreshLeaderLotUiInPlace(localReg.program_id || d.programId);
+                    return;
+                }
+            }
+            const ids = Array.isArray(d.regIds) ? d.regIds : (d.regId ? [d.regId] : []);
+            if (ids.length > 0) {
+                let allFound = true;
+                let touchedPid = d.programId || null;
+                ids.forEach(id => {
+                    const localReg = (lAllRegistrations || []).find(r => String(r.id) === String(id));
+                    if (!localReg) { allFound = false; return; }
+                    if (d.attendance_status !== undefined) localReg.attendance_status = d.attendance_status;
+                    if (d.status !== undefined) localReg.status = d.status;
+                    if (d.reported_by !== undefined) localReg.reported_by = d.reported_by;
+                    if (!touchedPid) touchedPid = localReg.program_id;
+                });
+                if (allFound) {
+                    _refreshLeaderLotUiInPlace(touchedPid);
+                    return;
+                }
+            }
             debouncedLeaderRefresh(false);
 
-        } else if (msg.event === 'LOTS_UPDATED' || msg.event === 'LOTS_AUTO_ASSIGNED' || msg.event === 'PROGRAM_LOT_REQUIREMENT_CHANGED') {
+        } else if (msg.event === 'REGISTRATION_CANCELLED' || msg.event === 'REGISTRATION_RESTORED' || msg.event === 'REGISTRATION_DELETED' || msg.event === 'REGISTRATIONS_BATCH_SUBMITTED') {
 
             debouncedLeaderRefresh(false);
 
