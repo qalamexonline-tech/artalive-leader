@@ -6555,7 +6555,7 @@ window.handleProgramSelect = function(prog, options = {}) {
             </div>
 
             <div class="flex items-c gap-1-5 wrap selected-prog-meta-strip" style="margin-top: 6px; min-height: 22px;">
-                <span class="badge badge-neutral" style="height: 22px; line-height: 20px; font-size: 11px; font-weight: 700; padding: 0 8px; border: 1px solid var(--border); border-radius: 5px; display: inline-flex; align-items: center;">${escapeHtml((typeof RulesEngine !== 'undefined' && RulesEngine.normalizeSection) ? RulesEngine.normalizeSection(currentProgram.section) : (currentProgram.section || 'General').replace(/Core Zone|Core/gi, 'Junior').replace(/Prime Zone|Prime/gi, 'Senior').replace(/Public Zone|Public/gi, 'General'))}</span>
+                <span class="badge badge-neutral" style="height: 22px; line-height: 20px; font-size: 11px; font-weight: 700; padding: 0 8px; border: 1px solid var(--border); border-radius: 5px; display: inline-flex; align-items: center;">${escapeHtml((typeof RulesEngine !== 'undefined' && RulesEngine.normalizeSection) ? RulesEngine.normalizeSection(currentProgram.section) : (currentProgram.section || 'General'))}</span>
                 ${typeBadge}
                 ${quotaNote ? quotaNote : ''}
                 <span class="selected-prog-meta-item" style="height: 22px; line-height: 20px; font-size: 11px; padding: 0 8px; border: 1px solid var(--border); border-radius: 5px; display: inline-flex; align-items: center; background: var(--bg-hover, rgba(0,0,0,0.02));"><i class="fas fa-map-marker-alt text-red mr-1"></i> ${escapeHtml(currentProgram.venue || 'Main Stage')}</span>
@@ -9235,7 +9235,7 @@ function renderStudentCompetitionsView() {
                         ${mem.is_leader ? '<i class="fas fa-crown fs-11 flex-shrink-0" title="Team Leader" style="color:#0d9488;"></i>' : ''}
                     </div>
                     <div class="student-card-meta-row">
-                        <span class="badge badge-neutral fs-10">${escapeHtml((typeof RulesEngine !== 'undefined' && RulesEngine.normalizeSection) ? RulesEngine.normalizeSection(mem.section) : (mem.section || 'General').replace(/Core Zone|Core/gi, 'Junior').replace(/Prime Zone|Prime/gi, 'Senior').replace(/Public Zone|Public/gi, 'General'))}</span>
+                        <span class="badge badge-neutral fs-10">${escapeHtml((typeof RulesEngine !== 'undefined' && RulesEngine.normalizeSection) ? RulesEngine.normalizeSection(mem.section) : (mem.section || 'General'))}</span>
                         ${mem.is_leader ? '<span class="badge badge-teal fs-10 font-700 flex-shrink-0" style="padding:1px 5px;"><i class="fas fa-crown mr-1"></i>Leader</span>' : ''}
                         <span class="student-meta-dot">&bull;</span>
                         <span class="fs-11 ${stats.myRegs.length === 0 ? 'text-amber font-700' : 'text-muted'}">${stats.myRegs.length} Event${stats.myRegs.length === 1 ? '' : 's'}</span>
@@ -9335,7 +9335,7 @@ window.openStudentDetailCard = function(memberId) {
     if (elSection) {
         const secNorm = (typeof RulesEngine !== 'undefined' && RulesEngine.normalizeSection) 
             ? RulesEngine.normalizeSection(mem.section) 
-            : (mem.section || 'General').replace(/Core Zone|Core/gi, 'Junior').replace(/Prime Zone|Prime/gi, 'Senior').replace(/Public Zone|Public/gi, 'General');
+            : (mem.section || 'General');
         elSection.innerText = secNorm;
     }
 

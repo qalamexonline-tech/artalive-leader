@@ -1775,7 +1775,8 @@ const RulesEngine = {
                     public: 0,
                     senior: 0,
                     junior: 0,
-                    general: 0
+                    general: 0,
+                    bySection: {}
                 }
             };
         });
@@ -1820,7 +1821,12 @@ const RulesEngine = {
                         tm.breakdown.stage += pts;
                     }
 
-                    // Section: Prime Zone vs Core Zone vs Public Zone
+                    // Dynamic section bucket (preserves exact section name)
+                    const rawSecName = String(prog.section || '').trim() || 'General';
+                    if (!tm.breakdown.bySection) tm.breakdown.bySection = {};
+                    tm.breakdown.bySection[rawSecName] = (tm.breakdown.bySection[rawSecName] || 0) + pts;
+
+                    // Legacy buckets kept for backwards compatibility with older published snapshots
                     if (this.isCore(pSec)) {
                         tm.breakdown.core += pts;
                         tm.breakdown.junior += pts;
@@ -1900,6 +1906,11 @@ const RulesEngine = {
                 td.breakdown.senior = td.breakdown.prime;
                 td.breakdown.junior = td.breakdown.core;
                 td.breakdown.general = td.breakdown.public;
+                if (td.breakdown.bySection && typeof td.breakdown.bySection === 'object') {
+                    Object.keys(td.breakdown.bySection).forEach(k => {
+                        td.breakdown.bySection[k] = Math.round(td.breakdown.bySection[k] * 10) / 10;
+                    });
+                }
             }
         });
 
