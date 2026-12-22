@@ -1156,12 +1156,9 @@ const PdfEngine = {
 
         const activeMode = (typeof RulesEngine !== 'undefined') ? RulesEngine.getActiveScoringMode() : 'scale_10_clean';
         const activeModeObj = (typeof RulesEngine !== 'undefined' && RulesEngine.SCORING_MODES) ? RulesEngine.SCORING_MODES[activeMode] : null;
-        let scoreColHeader = 'Score (/10)';
-        if (activeMode === 'scale_100') scoreColHeader = 'Score (/100)';
-        else if (activeMode === 'arts_alive_composite') scoreColHeader = 'Score, Grade & Points';
-        else if (activeMode === 'grade_a_b_c') scoreColHeader = 'Score & Grade';
-        else if (activeMode === 'scale_10_cumulative') scoreColHeader = 'Score & Points';
-        else scoreColHeader = 'Score & Points';
+        let scoreColHeader = 'Result & Points';
+        if (activeMode === 'arts_alive_composite' || activeMode === 'grade_a_b_c') scoreColHeader = 'Grade & Points';
+        else scoreColHeader = 'Result & Points';
 
         const regsToUse = (allRegistrations && allRegistrations.length > 0) ? allRegistrations : registrations;
         const membersToUse = (allMembers && allMembers.length > 0) ? allMembers : [member];
@@ -1182,6 +1179,7 @@ const PdfEngine = {
                         ? RulesEngine.isIndividualEligible(prog)
                         : (!RulesEngine.isGroup(prog) && !RulesEngine.isGeneral(prog) && !RulesEngine.isSpecial(prog));
 
+                    const gradeLabel = (myCand.gradeLetter && myCand.gradeLetter !== '-') ? `Grade ${myCand.gradeLetter}` : '';
                     if (myCand.isAbsent) {
                         scoreText = 'Absent (0 pts)';
                     } else if (myCand.isUnscored) {
@@ -1189,17 +1187,16 @@ const PdfEngine = {
                     } else if (myCand.championshipPoints > 0 || (typeof myCand.rank === 'number' && myCand.rank <= 3)) {
                         if (isIndiv) {
                             cumulativeChampionshipPoints += (myCand.championshipPoints || 0);
-                            scoreText = `${myCand.pointsLabel} (${myCand.exactDisplay})`;
+                            scoreText = gradeLabel ? `${myCand.pointsLabel} (${gradeLabel})` : `${myCand.pointsLabel}`;
                         } else {
                             const tagLabel = (typeof RulesEngine !== 'undefined' && RulesEngine.isGroup && RulesEngine.isGroup(prog)) ? 'Group: Team Only' : 'General: Team Only';
                             scoreText = `${myCand.pointsLabel} (${tagLabel})`;
                         }
                     } else {
-                        scoreText = myCand.exactDisplay || `${myCand.formattedExact || '-'} / 10`;
+                        scoreText = gradeLabel || (typeof myCand.rank === 'number' ? `Rank #${myCand.rank}` : 'Participated');
                     }
                 } else {
-                    const calc = RulesEngine.computeCandidateScore(prog, reg.id, allScores);
-                    scoreText = calc.formattedExact ? `${calc.formattedExact} / 10` : '—';
+                    scoreText = '—';
                 }
             } else if (isCompleted) {
                 scoreText = 'Pending Announcement';
@@ -1309,7 +1306,7 @@ const PdfEngine = {
                 const cand = res.ranked.find(c => c.reg && (c.reg.id === reg.id || (c.reg._siblingRegs && c.reg._siblingRegs.some(sr => sr.id === reg.id))));
 
                 if (cand && !cand.isAbsent) {
-                    scoreDisplay = cand.exactDisplay;
+                    scoreDisplay = 'Published';
                     const pct = cand.exactScore100 !== undefined ? cand.exactScore100 : (cand.exactScore10 / 10) * 100;
                     const gradeObj = (cand.gradeLetter && cand.gradeLetter !== '-') ? { letter: cand.gradeLetter } : (RulesEngine.computeGrade ? RulesEngine.computeGrade(pct) : { letter: '-' });
                     gradeDisplay = gradeObj.letter;
@@ -1419,7 +1416,7 @@ const PdfEngine = {
 
         // --- Performance Table ---
         doc.autoTable({
-            head: [['#', 'Code', 'Programme Title', 'Type', 'Mark', 'Grade', 'Official Result', 'Award Pts']],
+            head: [['#', 'Code', 'Programme Title', 'Type', 'Status', 'Grade', 'Official Result', 'Award Pts']],
             body: tableBody.map(r => r.data),
             startY: startY,
             theme: 'grid',
@@ -1654,7 +1651,7 @@ const PdfEngine = {
                             `${prog.section || 'General'} (${prog.type || 'Stage'})`,
                             cand.mem.name || '-',
                             cand.mem.chest_number || '-',
-                            cand.exactDisplay || '—',
+                            'Published',
                             gradeObj.letter || '-',
                             positionText,
                             `${cand.formattedPoints} pts`
@@ -1673,7 +1670,7 @@ const PdfEngine = {
         }
 
         doc.autoTable({
-            head: [['#', 'Code', 'Programme', 'Section', 'Winner / Candidate', 'Chest', 'Score', 'Grade', 'Position', 'Points']],
+            head: [['#', 'Code', 'Programme', 'Section', 'Winner / Candidate', 'Chest', 'Status', 'Grade', 'Position', 'Points']],
             body: tableBody.map(r => r.data),
             startY: startY,
             theme: 'grid',

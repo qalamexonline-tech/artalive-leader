@@ -9620,7 +9620,7 @@ window.openStudentDetailCard = function(memberId) {
 
                                 <div class="flex items-c gap-2">
 
-                                    <span class="text-muted fs-12">Score: <b>${escapeHtml(cand.exactDisplay || (cand.formattedExact ? cand.formattedExact + '/10' : '-'))}</b></span>
+                                    ${(cand.gradeLetter && cand.gradeLetter !== '-') ? `<span class="text-muted fs-12">Grade: <b>${escapeHtml(cand.gradeLetter)}</b></span>` : ''}
 
                                     ${ptsBadgeHtml}
 
@@ -9644,7 +9644,7 @@ window.openStudentDetailCard = function(memberId) {
 
                                 <div class="flex items-c gap-2">
 
-                                    <span class="text-muted fs-12">Score: <b>${escapeHtml(cand.exactDisplay || (cand.formattedExact ? cand.formattedExact + '/10' : '-'))}</b></span>
+                                    ${(cand.gradeLetter && cand.gradeLetter !== '-') ? `<span class="text-muted fs-12">Grade: <b>${escapeHtml(cand.gradeLetter)}</b></span>` : ''}
 
                                     ${ptsBadgeHtml}
 
@@ -9668,7 +9668,7 @@ window.openStudentDetailCard = function(memberId) {
 
                                 <div class="flex items-c gap-2">
 
-                                    <span class="text-muted fs-12">Score: <b>${escapeHtml(cand.exactDisplay || (cand.formattedExact ? cand.formattedExact + '/10' : '-'))}</b></span>
+                                    ${(cand.gradeLetter && cand.gradeLetter !== '-') ? `<span class="text-muted fs-12">Grade: <b>${escapeHtml(cand.gradeLetter)}</b></span>` : ''}
 
                                     ${ptsBadgeHtml}
 
@@ -9691,8 +9691,6 @@ window.openStudentDetailCard = function(memberId) {
                                 </span>
 
                                 <div class="flex items-c gap-2">
-
-                                    <span class="text-muted fs-12">Score: <b>${escapeHtml(cand.exactDisplay || (cand.formattedExact ? cand.formattedExact + '/10' : '-'))}</b></span>
 
                                     ${awardPts > 0 ? ptsBadgeHtml : '<span class="text-muted fs-12">0 pts</span>'}
 
@@ -14223,7 +14221,7 @@ function filterPublishedResults() {
 
                 const rankPill = c.rank === 1 ? '🥇 1st' : (c.rank === 2 ? '🥈 2nd' : '🥉 3rd');
 
-                const ptsLabel = c.championshipPoints > 0 ? `+${typeof RulesEngine !== 'undefined' ? RulesEngine.formatPointNumber(c.championshipPoints) : c.championshipPoints} pts` : (c.exactDisplay || '');
+                const ptsLabel = c.championshipPoints > 0 ? `+${typeof RulesEngine !== 'undefined' ? RulesEngine.formatPointNumber(c.championshipPoints) : c.championshipPoints} pts` : ((c.gradeLetter && c.gradeLetter !== '-') ? `Grade ${escapeHtml(c.gradeLetter)}` : '');
 
                 const isMine = String((c.tm && c.tm.id) || (c.mem && c.mem.team_id)) === String(session.teamId);
 
@@ -14465,7 +14463,7 @@ function openProgramResultsModal(progId) {
 
                                 ${c.championshipPoints > 0 ? `+${typeof RulesEngine !== 'undefined' ? RulesEngine.formatPointNumber(c.championshipPoints) : c.championshipPoints} pts ${isGrp ? '<span class="badge badge-subtle fs-10 ml-1" style="font-size:10px;">Team</span>' : ''}` : ''} 
 
-                                <span class="fs-11 text-muted">(${c.exactDisplay || 'Score: -'})</span>
+                                ${(c.gradeLetter && c.gradeLetter !== '-') ? `<span class="fs-11 text-muted">(Grade ${escapeHtml(c.gradeLetter)})</span>` : ''}
 
                             </div>
 
@@ -14565,7 +14563,7 @@ function openProgramResultsModal(progId) {
 
                         </td>
 
-                        <td style="text-align: right;" class="font-mono fs-12 text-muted">${c.exactDisplay || '-'}</td>
+                        <td style="text-align: right;" class="font-mono fs-12 text-muted">${escapeHtml((c.gradeLetter && c.gradeLetter !== '-') ? c.gradeLetter : '-')}</td>
 
                         <td style="text-align: right;">${ptsAwarded}</td>
 
@@ -14767,7 +14765,7 @@ function showResultBroadcast(prog, unseenCount = 1) {
 
                 const rankBadge = rankNum === 1 ? '🥇 1st' : (rankNum === 2 ? '🥈 2nd' : '🥉 3rd');
 
-                const ptsText = c.championshipPoints > 0 ? `+${typeof RulesEngine !== 'undefined' ? RulesEngine.formatPointNumber(c.championshipPoints) : c.championshipPoints} pts` : (c.exactDisplay || '');
+                const ptsText = c.championshipPoints > 0 ? `+${typeof RulesEngine !== 'undefined' ? RulesEngine.formatPointNumber(c.championshipPoints) : c.championshipPoints} pts` : ((c.gradeLetter && c.gradeLetter !== '-') ? `Grade ${escapeHtml(c.gradeLetter)}` : '');
 
                 return `
 
