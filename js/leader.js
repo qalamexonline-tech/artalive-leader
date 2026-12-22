@@ -3475,6 +3475,16 @@ async function initLeaderApp() {
 
             debouncedLeaderRefresh(false);
 
+        } else if (msg.event === 'RULES_UPDATED' || msg.event === 'SECTION_RENAMED') {
+
+            if (typeof FestDB !== 'undefined' && typeof FestDB._invalidateRefCache === 'function') {
+
+                FestDB._invalidateRefCache('rules', 'programs', 'members');
+
+            }
+
+            debouncedLeaderRefresh(false);
+
         } else if (msg.event === 'POINTS_SCOPE_CHANGED' && msg.data?.scope) {
 
             if (typeof RulesEngine !== 'undefined' && RulesEngine.setActivePointsScope) {
