@@ -3465,6 +3465,16 @@ async function initLeaderApp() {
 
             debouncedLeaderRefresh(false);
 
+        } else if (msg.event === 'COMPOSITE_SCORING_CONFIG_UPDATED' && msg.data) {
+
+            if (typeof RulesEngine !== 'undefined' && typeof RulesEngine.setCompositeConfig === 'function') {
+
+                RulesEngine.setCompositeConfig(msg.data);
+
+            }
+
+            debouncedLeaderRefresh(false);
+
         } else if (msg.event === 'POINTS_SCOPE_CHANGED' && msg.data?.scope) {
 
             if (typeof RulesEngine !== 'undefined' && RulesEngine.setActivePointsScope) {
@@ -4287,7 +4297,13 @@ async function loadLeaderData(fullReload = true) {
 
             FestDB.getPointsScope ? FestDB.getPointsScope() : Promise.resolve('top3_only'),
 
-            FestDB.getTeamSubmissionOverrides ? FestDB.getTeamSubmissionOverrides() : Promise.resolve({})
+            FestDB.getTeamSubmissionOverrides ? FestDB.getTeamSubmissionOverrides() : Promise.resolve({}),
+
+            FestDB.getSystemConfig ? FestDB.getSystemConfig('composite_scoring_config').then(cfg => {
+                if (cfg && typeof RulesEngine !== 'undefined' && typeof RulesEngine.setCompositeConfig === 'function') {
+                    RulesEngine.setCompositeConfig(cfg);
+                }
+            }).catch(() => {}) : Promise.resolve(null)
 
         ]);
 

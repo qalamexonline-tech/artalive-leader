@@ -627,6 +627,20 @@ const RulesEngine = {
         }
     },
 
+    COMPOSITE_CONFIG_STORAGE_KEY: 'FEST_COMPOSITE_SCORING_CONFIG_V1',
+
+    DEFAULT_COMPOSITE_CONFIG: {
+        thresholds: { 'A+': 90, 'A': 80, 'B': 65, 'C': 50 },
+        gradeTable: {
+            '1':                { 'A+': 6,  'A': 5,  'B': 3,  'C': 1 },
+            '2':                { 'A+': 7,  'A': 6,  'B': 4,  'C': 2 },
+            '3':                { 'A+': 10, 'A': 9,  'B': 6,  'C': 3 },
+            '4_5':              { 'A+': 18, 'A': 15, 'B': 10, 'C': 5 },
+            'digital_magazine': { 'A+': 25, 'A': 20, 'B': 12, 'C': 6 }
+        },
+        positionPoints: { 1: 5, 2: 3, 3: 1 }
+    },
+
     COMPOSITE_GRADE_TABLE: {
         '1':                { 'A+': 6,  'A': 5,  'B': 3,  'C': 1 },
         '2':                { 'A+': 7,  'A': 6,  'B': 4,  'C': 2 },
@@ -639,6 +653,148 @@ const RulesEngine = {
         1: 5,
         2: 3,
         3: 1
+    },
+
+    _cachedCompositeConfig: null,
+
+    _toNonNegPts(val, fallback) {
+        if (val === '' || val === null || val === undefined) return fallback;
+        const n = parseFloat(val);
+        if (isNaN(n) || n < 0) return fallback;
+        return Math.round(n * 100) / 100;
+    },
+
+    normalizeCompositeConfig(raw) {
+        const def = this.DEFAULT_COMPOSITE_CONFIG;
+        const src = (raw && typeof raw === 'object') ? raw : {};
+        const tSrc = (src.thresholds && typeof src.thresholds === 'object') ? src.thresholds : {};
+        const gSrc = (src.gradeTable && typeof src.gradeTable === 'object') ? src.gradeTable : {};
+        const pSrc = (src.positionPoints && typeof src.positionPoints === 'object') ? src.positionPoints : {};
+
+        const clampPct = (v, fb) => {
+            if (v === '' || v === null || v === undefined) return fb;
+            const n = parseFloat(v);
+            if (isNaN(n)) return fb;
+            return Math.max(0, Math.min(100, Math.round(n * 100) / 100));
+        };
+
+        let ap = clampPct(tSrc['A+'], def.thresholds['A+']);
+        let a  = clampPct(tSrc['A'],  def.thresholds['A']);
+        let b  = clampPct(tSrc['B'],  def.thresholds['B']);
+        let c  = clampPct(tSrc['C'],  def.thresholds['C']);
+        // Keep descending order safe if malformed data arrives
+        if (a > ap) a = ap;
+        if (b > a) b = a;
+        if (c > b) c = b;
+
+        const tiers = ['1', '2', '3', '4_5', 'digital_magazine'];
+        const grades = ['A+', 'A', 'B', 'C'];
+        const gradeTable = {};
+        tiers.forEach(tier => {
+            const rowSrc = (gSrc[tier] && typeof gSrc[tier] === 'object') ? gSrc[tier] : {};
+            const rowDef = def.gradeTable[tier];
+            gradeTable[tier] = {};
+            grades.forEach(gr => {
+                gradeTable[tier][gr] = this._toNonNegPts(rowSrc[gr], rowDef[gr]);
+            });
+        });
+
+        const positionPoints = {
+            1: this._toNonNegPts(pSrc[1] ?? pSrc['1'], def.positionPoints[1]),
+            2: this._toNonNegPts(pSrc[2] ?? pSrc['2'], def.positionPoints[2]),
+            3: this._toNonNegPts(pSrc[3] ?? pSrc['3'], def.positionPoints[3])
+        };
+
+        return {
+            thresholds: { 'A+': ap, 'A': a, 'B': b, 'C': c },
+            gradeTable,
+            positionPoints
+        };
+    },
+
+    syncCompositeRefs(cfg) {
+        const tiers = ['1', '2', '3', '4_5', 'digital_magazine'];
+        const grades = ['A+', 'A', 'B', 'C'];
+        tiers.forEach(tier => {
+            if (!this.COMPOSITE_GRADE_TABLE[tier]) this.COMPOSITE_GRADE_TABLE[tier] = {};
+            grades.forEach(gr => {
+                this.COMPOSITE_GRADE_TABLE[tier][gr] = cfg.gradeTable[tier][gr];
+            });
+        });
+        this.COMPOSITE_POSITION_POINTS[1] = cfg.positionPoints[1];
+        this.COMPOSITE_POSITION_POINTS[2] = cfg.positionPoints[2];
+        this.COMPOSITE_POSITION_POINTS[3] = cfg.positionPoints[3];
+
+        if (this.SCORING_MODES && this.SCORING_MODES.arts_alive_composite) {
+            const p = cfg.positionPoints;
+            const g = cfg.gradeTable;
+            const fmt = this.formatPointNumber ? (v) => this.formatPointNumber(v) : (v) => String(v);
+            this.SCORING_MODES.arts_alive_composite.desc =
+                `100-point grading system combining member-count Grade Marks (1, 2, 3, 4–5 members & Digital Magazine) with Position Marks (+${fmt(p[1])} / +${fmt(p[2])} / +${fmt(p[3])}).`;
+            this.SCORING_MODES.arts_alive_composite.example =
+                `1st + A+ (Solo): ${fmt(p[1] + g['1']['A+'])} pts · 2nd + A (Solo): ${fmt(p[2] + g['1']['A'])} pts · 1st + A+ (4–5): ${fmt(p[1] + g['4_5']['A+'])} pts · 1st + A+ (Dig. Mag): ${fmt(p[1] + g['digital_magazine']['A+'])} pts`;
+        }
+    },
+
+    getCompositeConfig() {
+        if (typeof window !== 'undefined' && window.gCompositeScoringConfig && typeof window.gCompositeScoringConfig === 'object') {
+            const norm = this.normalizeCompositeConfig(window.gCompositeScoringConfig);
+            this._cachedCompositeConfig = norm;
+            this.syncCompositeRefs(norm);
+            return norm;
+        }
+        if (this._cachedCompositeConfig) {
+            return this._cachedCompositeConfig;
+        }
+        if (typeof localStorage !== 'undefined') {
+            try {
+                const raw = localStorage.getItem(this.COMPOSITE_CONFIG_STORAGE_KEY);
+                if (raw) {
+                    const norm = this.normalizeCompositeConfig(JSON.parse(raw));
+                    this._cachedCompositeConfig = norm;
+                    this.syncCompositeRefs(norm);
+                    return norm;
+                }
+            } catch (_) {}
+        }
+        const defNorm = this.normalizeCompositeConfig(this.DEFAULT_COMPOSITE_CONFIG);
+        this.syncCompositeRefs(defNorm);
+        return defNorm;
+    },
+
+    setCompositeConfig(rawCfg) {
+        const norm = this.normalizeCompositeConfig(rawCfg);
+        this._cachedCompositeConfig = norm;
+        this.syncCompositeRefs(norm);
+        if (typeof window !== 'undefined') {
+            window.gCompositeScoringConfig = norm;
+        }
+        if (typeof localStorage !== 'undefined') {
+            try {
+                localStorage.setItem(this.COMPOSITE_CONFIG_STORAGE_KEY, JSON.stringify(norm));
+            } catch (_) {}
+        }
+        return norm;
+    },
+
+    previewCompositeChampionships(draftCfg, programs, registrations, members, teams, scores, disciplineScores, explicitPointsScope = null) {
+        const prevCached = this._cachedCompositeConfig;
+        const prevWin = (typeof window !== 'undefined') ? window.gCompositeScoringConfig : undefined;
+        const prevHadWin = (typeof window !== 'undefined') && Object.prototype.hasOwnProperty.call(window, 'gCompositeScoringConfig');
+        try {
+            const norm = this.normalizeCompositeConfig(draftCfg);
+            this._cachedCompositeConfig = norm;
+            if (typeof window !== 'undefined') window.gCompositeScoringConfig = norm;
+            return this.calculateChampionships(programs, registrations, members, teams, scores, disciplineScores, 'arts_alive_composite', explicitPointsScope);
+        } finally {
+            this._cachedCompositeConfig = prevCached;
+            if (typeof window !== 'undefined') {
+                if (prevHadWin) window.gCompositeScoringConfig = prevWin;
+                else delete window.gCompositeScoringConfig;
+            }
+            const restoreCfg = prevCached || this.DEFAULT_COMPOSITE_CONFIG;
+            this.syncCompositeRefs(this.normalizeCompositeConfig(restoreCfg));
+        }
     },
 
     // --------------------------------------------------------------------------
@@ -781,10 +937,14 @@ const RulesEngine = {
     },
 
     getCompositeGradePoints(program, cand, percentage) {
+        const cfg = this.getCompositeConfig();
         const tier = this.getCompositeGradeTier(program, cand);
         const gradeObj = this.computeGrade(percentage, 'arts_alive_composite');
-        const tierTable = this.COMPOSITE_GRADE_TABLE[tier] || this.COMPOSITE_GRADE_TABLE['1'];
-        const gradePoints = (gradeObj && gradeObj.letter && tierTable[gradeObj.letter]) ? tierTable[gradeObj.letter] : 0;
+        const tierTable = (cfg.gradeTable && cfg.gradeTable[tier]) || cfg.gradeTable['1'];
+        const rawPts = (gradeObj && gradeObj.letter && Object.prototype.hasOwnProperty.call(tierTable, gradeObj.letter))
+            ? tierTable[gradeObj.letter]
+            : 0;
+        const gradePoints = (rawPts !== undefined && rawPts !== null && !isNaN(rawPts)) ? Number(rawPts) : 0;
         return {
             tier,
             gradeLetter: gradeObj ? gradeObj.letter : '-',
@@ -1089,14 +1249,18 @@ const RulesEngine = {
                 try { return typeof localStorage !== 'undefined' ? JSON.parse(localStorage.getItem('FEST_SQUADS_MAP') || '{}') : {}; } catch (e) { return {}; }
             })();
             const teamMap = new Map();
+            const maxSquads = this.getProgramMaxSquads ? this.getProgramMaxSquads(program) : (program?.max_squads || 1);
             regs.forEach(r => {
                 const mem = membersList.find(m => String(m.id) === String(r.member_id)) || {};
                 const squadCode = String(r.squad_code || r._squadCode || squadsMap[r.id] || squadsMap[`${r.program_id}_${r.member_id}`] || '1');
+                const cleanLot = (r.lot_code && r.lot_code.trim()) ? r.lot_code.trim().toUpperCase() : '';
                 let groupKey = '';
-                if (r.lot_code && r.lot_code.trim()) {
-                    groupKey = `lot_${r.lot_code.trim().toUpperCase()}`;
-                } else if (mem.team_id) {
-                    groupKey = `team_${String(mem.team_id)}__sq_${squadCode}`;
+                if (mem.team_id) {
+                    groupKey = (maxSquads > 1 && cleanLot)
+                        ? `team_${String(mem.team_id)}__lot_${cleanLot}`
+                        : `team_${String(mem.team_id)}__sq_${squadCode}`;
+                } else if (cleanLot) {
+                    groupKey = `lot_${cleanLot}`;
                 } else {
                     groupKey = `solo_${r.id}`;
                 }
@@ -1214,14 +1378,18 @@ const RulesEngine = {
                 try { return typeof localStorage !== 'undefined' ? JSON.parse(localStorage.getItem('FEST_SQUADS_MAP') || '{}') : {}; } catch (e) { return {}; }
             })();
             const teamMap = new Map();
+            const maxSquads = this.getProgramMaxSquads ? this.getProgramMaxSquads(program) : (program?.max_squads || 1);
             regs.forEach(r => {
                 const mem = membersList.find(m => String(m.id) === String(r.member_id)) || {};
                 const squadCode = String(r.squad_code || r._squadCode || squadsMap[r.id] || squadsMap[`${r.program_id}_${r.member_id}`] || '1');
+                const cleanLot = (r.lot_code && r.lot_code.trim()) ? r.lot_code.trim().toUpperCase() : '';
                 let groupKey = '';
-                if (r.lot_code && r.lot_code.trim()) {
-                    groupKey = `lot_${r.lot_code.trim().toUpperCase()}`;
-                } else if (mem.team_id) {
-                    groupKey = `team_${String(mem.team_id)}__sq_${squadCode}`;
+                if (mem.team_id) {
+                    groupKey = (maxSquads > 1 && cleanLot)
+                        ? `team_${String(mem.team_id)}__lot_${cleanLot}`
+                        : `team_${String(mem.team_id)}__sq_${squadCode}`;
+                } else if (cleanLot) {
+                    groupKey = `lot_${cleanLot}`;
                 } else {
                     groupKey = `solo_${r.id}`;
                 }
@@ -1459,7 +1627,8 @@ const RulesEngine = {
                         }
                         case 'arts_alive_composite': {
                             const pct = cand.exactScore100 !== undefined ? cand.exactScore100 : Math.round((cand.exactScore10 / 10) * 1000) / 10;
-                            const posPts = this.COMPOSITE_POSITION_POINTS[cand.rank] || 0;
+                            const posMap = this.getCompositeConfig().positionPoints || {};
+                            const posPts = (posMap[cand.rank] !== undefined && posMap[cand.rank] !== null) ? Number(posMap[cand.rank]) : 0;
                             const { tier, gradeLetter, gradePoints } = this.getCompositeGradePoints(program, cand, pct);
                             cand.positionPoints = posPts;
                             cand.gradePoints = gradePoints;
@@ -1565,10 +1734,11 @@ const RulesEngine = {
     computeGrade(percentage, explicitMode = null) {
         const mode = explicitMode || this.getActiveScoringMode();
         if (mode === 'arts_alive_composite') {
-            if (percentage >= 90) return { letter: 'A+', label: 'Outstanding', css: 'grade-pill--aplus' };
-            if (percentage >= 80) return { letter: 'A', label: 'Excellent', css: 'grade-pill--a' };
-            if (percentage >= 65) return { letter: 'B', label: 'Good', css: 'grade-pill--b' };
-            if (percentage >= 50) return { letter: 'C', label: 'Fair', css: 'grade-pill--c' };
+            const thr = (this.getCompositeConfig && this.getCompositeConfig().thresholds) || { 'A+': 90, 'A': 80, 'B': 65, 'C': 50 };
+            if (percentage >= thr['A+']) return { letter: 'A+', label: 'Outstanding', css: 'grade-pill--aplus' };
+            if (percentage >= thr['A']) return { letter: 'A', label: 'Excellent', css: 'grade-pill--a' };
+            if (percentage >= thr['B']) return { letter: 'B', label: 'Good', css: 'grade-pill--b' };
+            if (percentage >= thr['C']) return { letter: 'C', label: 'Fair', css: 'grade-pill--c' };
             return { letter: '-', label: 'Participation', css: 'grade-pill--none' };
         }
         if (percentage >= 90) return { letter: 'A+', label: 'Outstanding', css: 'grade-pill--aplus' };
